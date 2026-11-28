@@ -373,6 +373,8 @@ async function unlockStorage(key, initialize) {
     $("storage").hidden = true;
     // Only a key the volume itself accepted gets saved as the working key.
     lastKeyChecked = !(res && res.verified === false);
+    // Counts read before the unlock came from the empty locked database, so read them again.
+    refreshBadges();
     if (!lastKeyChecked) { showToast("Storage was already open, so this key wasn't checked or saved."); return true; }
     storageKeyMem = key;
     if (vaultUpdate) vaultUpdate({ storageKey: key }).catch(() => {});

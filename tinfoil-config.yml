@@ -36,7 +36,7 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:efdb2b8751aeba5b2618f8cc41c24f66ba40fe4a55e104912d4354601068b674"
+    image: "ghcr.io/pistol/discreto@sha256:1d8159aca83584fca7dcad54801a2484ecc2ac51319eab6cb7d24943ff7c34e9"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000"]
     networks: [internal, mail]
     env:
@@ -47,7 +47,7 @@ containers:
       - PERSIST_DIR: "/persist"
       - PERSIST_VOLUME: "workspace"
       - TRIAGE_INTERVAL_S: "1800"
-      - ALLOWED_ORIGINS: "https://pistol.github.io"
+      - ALLOWED_ORIGINS: "https://discreto.valentin.pistol.net,https://pistol.github.io"
       # Enables /mcp and OAuth for the Claude custom connector. Must be this enclave's own URL.
       - PUBLIC_URL: "https://app.discreto.containers.tinfoil.dev"
       # Stop after this many minutes without use; 0 turns it off. Needs TINFOIL_STOP_KEY.
@@ -68,7 +68,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:efdb2b8751aeba5b2618f8cc41c24f66ba40fe4a55e104912d4354601068b674"
+    image: "ghcr.io/pistol/discreto@sha256:1d8159aca83584fca7dcad54801a2484ecc2ac51319eab6cb7d24943ff7c34e9"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001"]
     networks: [internal, inference]
     env:
@@ -107,6 +107,8 @@ shim:
     # Gmail cleanup: Google sign-in page and its callback
     - /google/*
   origins:
+    - "https://discreto.valentin.pistol.net"
+    # the GitHub Pages address, which redirects to the custom one once its DNS works
     - "https://pistol.github.io"
     # the OAuth sign-in page posts back to the enclave itself
     - "https://app.discreto.containers.tinfoil.dev"
