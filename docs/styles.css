@@ -187,9 +187,11 @@ ul.plan-list { list-style: none; padding-left: 0; }
 }
 
 /* Chat, after Tinfoil Chat */
-#tab-chat { display: flex; flex-direction: column; min-height: calc(100dvh - 24px);
+#tab-chat { display: flex; flex-direction: column; min-height: calc(100dvh - 24px); padding: 0 12px; }
+/* The grid covers the whole window behind the chat, whatever its size. */
+#tab-chat:not([hidden])::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: 24px 24px; border-radius: 16px; padding: 0 12px; }
+  background-size: 24px 24px; }
 #tab-chat[hidden] { display: none; }
 .chat-empty { display: none; flex-direction: column; align-items: center; gap: 0; padding-top: 6vh; }
 #tab-chat.is-empty .chat-empty { display: flex; }
@@ -344,3 +346,8 @@ ul.plan-cards { list-style: none; margin: 4px 0 0; padding: 0; }
 .dec-ask:hover { background: var(--surface); color: var(--fg); }
 .dec-ask .ico { width: 15px; height: 15px; }
 .msg.note { opacity: .9; }
+
+/* Face ID or Touch ID first: one big button, the manual ways behind a link. */
+.unlock { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 48px 0 32px; text-align: center; }
+button.big { font-size: 17px; padding: 14px 28px; min-width: 240px; border-radius: 12px; }
+details.more summary { cursor: pointer; font-size: 14px; color: var(--muted, inherit); margin: 8px 0; }

@@ -17,6 +17,9 @@ const STORAGE_KEY = "discreto.storageKey";
 let storageKeyMem = null;
 let githubMem = null;
 let vaultUpdate = null;
+// iPhones and iPads unlock with Face ID; Macs and the rest say Touch ID.
+const BIO = (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) ? "Face ID" : "Touch ID";
 const GITHUB_KEY = "discreto.githubToken";
 let token = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
 
@@ -261,7 +264,7 @@ function showStopped() {
   badge.textContent = "Stopped";
   badge.className = "badge pending";
   $("gh-token").hidden = Boolean(localStorage.getItem(GITHUB_KEY)) || hasVault();
-  if (hasVault()) $("start-btn").textContent = "Start with Touch ID";
+  if (hasVault()) $("start-btn").textContent = `Start with ${BIO}`;
   $("stopped").hidden = false;
 }
 
@@ -278,8 +281,8 @@ $("start-form").addEventListener("submit", async (e) => {
       vaultUpdate = v.update;
       startSecrets = v.secrets;
       githubMem = gh = gh || v.secrets.githubToken || "";
-    } catch (err) { $("gh-token").hidden = false; msg.textContent = `Touch ID didn't open the saved keys: ${err.message}`; return; }
-    if (!gh) { $("gh-token").hidden = false; msg.textContent = "No GitHub token is saved with Touch ID yet. Enter one once."; return; }
+    } catch (err) { $("gh-token").hidden = false; msg.textContent = `${BIO} didn't open the saved keys: ${err.message}`; return; }
+    if (!gh) { $("gh-token").hidden = false; msg.textContent = `No GitHub token is saved with ${BIO} yet. Enter one once.`; return; }
   }
   if (!gh) { msg.textContent = "Enter a GitHub token first."; return; }
   btn.disabled = true;
@@ -314,12 +317,12 @@ $("start-form").addEventListener("submit", async (e) => {
     githubMem = gh;
     // A token typed before Touch ID opened the vault used to stay in memory only.
     // Open it now so the token is saved and the next Start needs no typing.
-    msg.textContent = "Started. Touch ID saves the GitHub token on this device...";
+    msg.textContent = `Started. ${BIO} saves the GitHub token on this device...`;
     try {
       if (!vaultUpdate) vaultUpdate = (await openVault()).update;
       await vaultUpdate({ githubToken: gh });
     } catch (err) {
-      showToast(`Started, but the GitHub token wasn't saved with Touch ID: ${err.message}`);
+      showToast(`Started, but the GitHub token wasn't saved with ${BIO}: ${err.message}`);
     }
   } else {
     localStorage.setItem(GITHUB_KEY, gh);
@@ -355,8 +358,7 @@ async function resumeAfterStart(secrets) {
   }
   storageKeyMem = secrets.storageKey || storageKeyMem;
   if (token) { await start(); return; }
-  $("login-passkey-box").hidden = !hasVault();
-  $("login").hidden = false;
+  showLogin();
 }
 
 // Encrypted storage: the key stays with the user and goes only to the verified enclave.
@@ -396,22 +398,52 @@ async function checkStorage() {
     storageKeyMem = null;
     $("storage-msg").textContent = "The saved storage key didn't unlock the volume. Enter the key once; it replaces the saved one.";
   }
-  $("storage-passkey").hidden = !hasVault();
   $("storage-show").hidden = !hasVault() && !localStorage.getItem(STORAGE_KEY);
-  $("storage").hidden = false;
+  showStorage(hasVault(), saved ? $("storage-msg").textContent : "");
 }
 
-$("storage-passkey").addEventListener("click", async () => {
-  try {
-    const v = await openVault();
-    vaultUpdate = v.update;
-    githubMem = githubMem || v.secrets.githubToken || null;
-    if (!v.secrets.storageKey) { $("storage-msg").textContent = "No storage key is saved with Touch ID yet. Enter it once below."; return; }
-    if (await unlockStorage(v.secrets.storageKey, false)) reloadActive();
-  } catch (err) {
-    $("storage-msg").textContent = `Touch ID didn't open the saved keys: ${err.message}`;
+// One button when keys are saved here; the key form only after it fails or on request.
+function showStorage(bio, why) {
+  $("storage").hidden = false;
+  $("storage-bio").hidden = !bio;
+  $("storage-manual").hidden = bio;
+  $("storage-other").hidden = false;
+  if (bio) {
+    $("storage-msg").textContent = why || "";
+    $("storage-msg").hidden = !why;
+    if (!why) bioUnlock(true);
+  } else {
+    $("storage-msg").hidden = false;
+    if (!why) $("storage-msg").textContent = "Discreto's saved data is locked. Enter your storage key to unlock it.";
   }
-});
+}
+
+function showStorageManual(why) {
+  $("storage-manual").hidden = false;
+  $("storage-other").hidden = true;
+  $("storage-msg").textContent = why || "Enter your storage key to unlock Discreto's saved data.";
+  $("storage-msg").hidden = false;
+}
+
+let bioUnlocking = false;
+async function bioUnlock(auto) {
+  if (bioUnlocking) return;
+  bioUnlocking = true;
+  let v;
+  try { v = await openVault(); }
+  catch (err) {
+    if (!auto) showStorageManual(`${BIO} didn't open the saved keys: ${err.message}`);
+    return;
+  } finally { bioUnlocking = false; }
+  vaultUpdate = v.update;
+  githubMem = githubMem || v.secrets.githubToken || null;
+  if (!v.secrets.storageKey) { showStorageManual(`No storage key is saved with ${BIO} yet. Enter it once.`); return; }
+  if (await unlockStorage(v.secrets.storageKey, false)) reloadActive();
+  else showStorageManual($("storage-msg").textContent);
+}
+
+$("storage-passkey").addEventListener("click", () => bioUnlock(false));
+$("storage-other").addEventListener("click", () => showStorageManual());
 
 // Show the storage key saved with Touch ID, so it can be checked or backed up.
 let revealTimer = null;
@@ -428,7 +460,7 @@ $("storage-show").addEventListener("click", async () => {
     if (hasVault()) {
       const v = await openVault();
       vaultUpdate = v.update;
-      if (v.secrets.storageKey) { key = v.secrets.storageKey; where = "saved with Touch ID"; }
+      if (v.secrets.storageKey) { key = v.secrets.storageKey; where = `saved with ${BIO}`; }
     }
     if (!key) { $("storage-msg").textContent = "No storage key is saved on this device."; return; }
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
@@ -441,7 +473,7 @@ $("storage-show").addEventListener("click", async () => {
     clearTimeout(revealTimer);
     revealTimer = setTimeout(hideKey, 60000);
   } catch (err) {
-    $("storage-msg").textContent = `Touch ID didn't open the saved keys: ${err.message}`;
+    $("storage-msg").textContent = `${BIO} didn't open the saved keys: ${err.message}`;
   }
 });
 $("storage-copy").addEventListener("click", async () => {
@@ -459,7 +491,7 @@ $("storage-form").addEventListener("submit", async (e) => {
     // With a Touch ID vault, a key that works replaces the saved one.
     if (lastKeyChecked && hasVault() && !vaultUpdate) {
       try { vaultUpdate = (await openVault()).update; await vaultUpdate({ storageKey: key }); }
-      catch (err) { showToast(`Unlocked, but the key wasn't saved with Touch ID: ${err.message}`); }
+      catch (err) { showToast(`Unlocked, but the key wasn't saved with ${BIO}: ${err.message}`); }
     }
     $("storage-key").value = "";
     reloadActive();
@@ -486,27 +518,56 @@ $("storage-init").addEventListener("click", async () => {
 
 // Touch ID / Face ID sign-in
 
-$("login-passkey").addEventListener("click", async () => {
+// With keys saved here, the page is one button and asks for Face ID or Touch ID straight
+// away; the token form and Forget appear only when that fails or on "Other ways to sign in".
+function showLogin() {
+  $("login").hidden = false;
+  const bio = hasVault();
+  $("login-passkey-box").hidden = !bio;
+  $("login-manual").hidden = bio;
+  $("login-other").hidden = false;
+  $("login-forget").hidden = !bio;
+  $("login-passkey-msg").hidden = true;
+  if (bio) bioSignIn(true);
+}
+
+function showLoginManual(why) {
+  $("login-manual").hidden = false;
+  $("login-other").hidden = true;
+  if (why) { $("login-passkey-msg").textContent = why; $("login-passkey-msg").hidden = false; }
+}
+
+let bioBusy = false;
+async function bioSignIn(auto) {
+  if (bioBusy) return;
+  bioBusy = true;
   try {
     const v = await openVault();
     vaultUpdate = v.update;
     token = v.secrets.token;
-    // Kept for this tab only, so a reload doesn't ask for Touch ID again.
-    sessionStorage.setItem(TOKEN_KEY, token);
+    // Kept for this tab only, so a reload doesn't ask again.
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
     storageKeyMem = v.secrets.storageKey || null;
     githubMem = v.secrets.githubToken || null;
   } catch (err) {
-    alertLine(`Touch ID didn't open the saved keys: ${err.message}`);
+    // Asked on load, a browser may want a tap first: then just the button stays.
+    if (!auto) showLoginManual(`${BIO} didn't open the saved keys: ${err.message}`);
     return;
-  }
+  } finally { bioBusy = false; }
+  if (!token) { showLoginManual(`No access token is saved with ${BIO} yet. Enter it once.`); return; }
   await start();
-});
+}
+
+$("login-passkey").addEventListener("click", () => bioSignIn(false));
+$("login-other").addEventListener("click", () => showLoginManual());
 
 const SKIP_PUBLISHED = "discreto.skipPublished";
 $("login-forget").addEventListener("click", () => {
   forgetVault();
   localStorage.setItem(SKIP_PUBLISHED, "1");
   $("login-passkey-box").hidden = true;
+  $("login-forget").hidden = true;
+  $("login-manual").hidden = false;
 });
 
 async function offerPasskey() {
@@ -517,7 +578,7 @@ async function offerPasskey() {
 
 $("passkey-save").addEventListener("click", async () => {
   const msg = $("passkey-msg");
-  msg.textContent = "Follow the Touch ID prompt...";
+  msg.textContent = `Follow the ${BIO} prompt...`;
   try {
     await createVault({
       token,
@@ -537,7 +598,7 @@ $("passkey-save").addEventListener("click", async () => {
   localStorage.removeItem(GITHUB_KEY);
   sessionStorage.setItem(TOKEN_KEY, token);
   $("passkey-offer").hidden = true;
-  showToast("Saved. Next time, sign in with Touch ID.");
+  showToast(`Saved. Next time, sign in with ${BIO}.`);
   saveVault();
 });
 
@@ -1665,6 +1726,7 @@ function resultWords(tool, res) {
   const n = (x) => Number(x).toLocaleString();
   const bits = [];
   if (typeof res.changed === "number") bits.push(`${n(res.changed)} messages changed`);
+  if (typeof res.kept === "number") bits.push(`${n(res.kept)} kept, ${n(res.for_review)} labeled for review`);
   if (res.left_inbox) bits.push(`${n(res.left_inbox)} left the inbox`);
   if (res.unstarred) bits.push(`${n(res.unstarred)} unstarred`);
   if (typeof res.deleted === "number") bits.push(`${n(res.deleted)} filters deleted`);
@@ -2100,9 +2162,7 @@ $("verify-dialog").addEventListener("click", (e) => { if (e.target === $("verify
   if (!hasVault() && !localStorage.getItem(SKIP_PUBLISHED)) adoptVault(await publishedVault(CONFIG_REPO));
   if (!(await isUp())) { showStopped(); return; }
   if (!(await verify())) return;
+  for (const b of document.querySelectorAll("button.bio")) b.textContent = `Unlock with ${BIO}`;
   if (token) await start();
-  else {
-    $("login-passkey-box").hidden = !hasVault();
-    $("login").hidden = false;
-  }
+  else showLogin();
 })();

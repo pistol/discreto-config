@@ -7,7 +7,7 @@
         content="default-src 'self'; script-src 'self'; connect-src 'self' https:; style-src 'self'; img-src 'self' data:">
   <title>Discreto</title>
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=18">
+  <link rel="stylesheet" href="styles.css?v=19">
 </head>
 <body>
   <header id="topbar">
@@ -17,17 +17,20 @@
   <div id="restart-banner" class="banner" hidden>Discreto is restarting. This page reconnects by itself when it's back.</div>
 
   <section id="login" hidden>
-    <p>The enclave passed verification. Sign in.</p>
-    <div id="login-passkey-box" hidden>
-      <button type="button" id="login-passkey" class="primary">Sign in with Touch ID</button>
-      <button type="button" id="login-forget" class="link">Forget the keys saved on this device</button>
-      <p class="meta">Or enter your access token:</p>
+    <div id="login-passkey-box" class="unlock" hidden>
+      <button type="button" id="login-passkey" class="primary big bio">Unlock with Touch ID</button>
+      <p id="login-passkey-msg" class="meta" hidden></p>
+      <button type="button" id="login-other" class="link">Other ways to sign in</button>
     </div>
-    <form id="login-form">
-      <input id="token" type="password" autocomplete="off" placeholder="Access token" required>
-      <label><input id="remember" type="checkbox"> Remember on this device</label>
-      <button type="submit">Sign in</button>
-    </form>
+    <div id="login-manual">
+      <p>The enclave passed verification. Sign in.</p>
+      <form id="login-form">
+        <input id="token" type="password" autocomplete="off" placeholder="Access token" required>
+        <label><input id="remember" type="checkbox"> Remember on this device</label>
+        <button type="submit">Sign in</button>
+      </form>
+      <button type="button" id="login-forget" class="link" hidden>Forget the keys saved on this device</button>
+    </div>
   </section>
 
   <section id="stopped" hidden>
@@ -62,15 +65,23 @@
       <p id="passkey-msg" class="meta"></p>
     </section>
     <section id="storage" hidden>
+      <div id="storage-bio" class="unlock" hidden>
+        <button type="button" id="storage-passkey" class="primary big bio">Unlock with Touch ID</button>
+        <button type="button" id="storage-other" class="link">Enter the storage key instead</button>
+      </div>
       <p id="storage-msg">Discreto's saved data is locked. Enter your storage key to unlock it.</p>
-      <form id="storage-form">
-        <input id="storage-key" type="password" autocomplete="off" placeholder="Storage key">
-        <label><input id="storage-remember" type="checkbox"> Remember on this device</label>
-        <button type="button" id="storage-passkey" class="primary" hidden>Unlock with Touch ID</button>
-        <button type="submit">Unlock</button>
-        <button type="button" id="storage-new">First time: create a key</button>
-      </form>
-      <p><button type="button" id="storage-show" hidden>Show the saved storage key</button></p>
+      <div id="storage-manual">
+        <form id="storage-form">
+          <input id="storage-key" type="password" autocomplete="off" placeholder="Storage key">
+          <label><input id="storage-remember" type="checkbox"> Remember on this device</label>
+          <button type="submit">Unlock</button>
+        </form>
+        <details class="more">
+          <summary>More options</summary>
+          <p><button type="button" id="storage-show" hidden>Show the saved storage key</button></p>
+          <p><button type="button" id="storage-new">First time: create a key</button></p>
+        </details>
+      </div>
       <div id="storage-reveal" hidden>
         <pre id="storage-shown"></pre>
         <p id="storage-shown-info"></p>
@@ -162,6 +173,6 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=41"></script>
+  <script type="module" src="app.js?v=42"></script>
 </body>
 </html>
