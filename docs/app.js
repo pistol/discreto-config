@@ -1668,11 +1668,13 @@ function resultWords(tool, res) {
   if (res.left_inbox) bits.push(`${n(res.left_inbox)} left the inbox`);
   if (res.unstarred) bits.push(`${n(res.unstarred)} unstarred`);
   if (typeof res.deleted === "number") bits.push(`${n(res.deleted)} filters deleted`);
-  if (res.filter_id && tool === "gmail.filter") bits.push("filter created");
+  if (res.filter_id && tool === "gmail.filter") bits.push(res.already_there ? "the same filter was already there, so it was kept" : "filter created");
+  if (res.replaced_filter) bits.push("old filter deleted");
   if (res.filters_made) bits.push(`${n(res.filters_made)} filters recreated`);
   if (res.filters_deleted) bits.push(`${n(res.filters_deleted)} filters deleted`);
   if (res.labels_created) bits.push(`${n(res.labels_created)} labels added`);
   if (res.labels_renamed) bits.push(`${n(res.labels_renamed)} labels renamed`);
+  if (res.labels_recolored && res.labels_recolored.length) bits.push(`${n(res.labels_recolored.length)} given the nearest color Gmail allows, since Gmail no longer accepts their old color`);
   if (res.labels_deleted) bits.push(`${n(res.labels_deleted)} labels deleted`);
   if (res.labels_changed) bits.push(`${n(res.labels_changed)} labels put back`);
   if (res.problems && res.problems.length) bits.push(`problems: ${res.problems.join("; ")}`);
