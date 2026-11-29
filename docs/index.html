@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=22">
+  <link rel="stylesheet" href="styles.css?v=24">
 </head>
 <body>
   <header id="topbar">
@@ -28,7 +28,7 @@
       <p>The enclave passed verification. Sign in.</p>
       <form id="login-form">
         <input id="token" type="password" autocomplete="off" placeholder="Access token" required>
-        <label><input id="remember" type="checkbox"> Remember on this device</label>
+        <label><input id="remember" type="checkbox"> Remember on this device, unencrypted</label>
         <button type="submit">Sign in</button>
       </form>
       <button type="button" id="login-forget" class="link" hidden>Forget the keys saved on this device</button>
@@ -38,13 +38,14 @@
   <section id="stopped" hidden>
     <p id="stopped-msg">Discreto is stopped to save cost. Starting it takes about a minute.</p>
     <form id="start-form">
-      <input id="gh-token" type="password" autocomplete="off" placeholder="GitHub token, needed once on this device">
+      <input id="gh-token" type="password" autocomplete="off" placeholder="GitHub token">
       <button type="submit" id="start-btn">Start Discreto</button>
     </form>
   </section>
 
   <section id="blocked" hidden>
     <p>The enclave did not pass verification, so nothing was sent to it.</p>
+    <button type="button" id="blocked-retry">Try again</button>
     <pre id="blocked-detail"></pre>
   </section>
 
@@ -60,10 +61,11 @@
       <button type="button" id="pause" class="rail-pause" title="Pause agents" aria-label="Pause agents" aria-pressed="false"><svg class="ico ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><svg class="ico ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>
     </nav>
     <div class="content">
+    <div id="toasts" role="status" aria-live="polite"></div>
     <section id="passkey-offer" hidden>
-      <p>Sign in with Touch ID next time? Your access token and storage key get locked with a passkey on this device, and the plain copies are removed from this browser.</p>
-      <input id="passkey-gh" type="password" autocomplete="off" placeholder="GitHub token, so your other devices get Face ID too" hidden>
-      <button type="button" id="passkey-save" class="primary">Use Touch ID</button>
+      <p id="passkey-offer-text"></p>
+      <input id="passkey-gh" type="password" autocomplete="off" hidden>
+      <button type="button" id="passkey-save" class="primary"></button>
       <button type="button" id="passkey-later" class="link">Not now</button>
       <p id="passkey-msg" class="meta"></p>
     </section>
@@ -85,7 +87,7 @@
       <div id="storage-manual">
         <form id="storage-form">
           <input id="storage-key" type="password" autocomplete="off" placeholder="Storage key">
-          <label><input id="storage-remember" type="checkbox"> Remember on this device</label>
+          <label><input id="storage-remember" type="checkbox"> Remember on this device, unencrypted</label>
           <button type="submit">Unlock</button>
         </form>
         <details class="more">
@@ -97,7 +99,6 @@
       <div id="storage-reveal" hidden>
         <pre id="storage-shown"></pre>
         <p id="storage-shown-info"></p>
-        <button type="button" id="storage-copy">Copy</button>
         <button type="button" id="storage-hide">Hide</button>
       </div>
       <div id="storage-create" hidden>
@@ -139,7 +140,7 @@
     </div>
 
     <div id="tab-cards" class="tab" hidden>
-      <p class="meta intro">Cards come from new mail that asks something of you: a bill to pay, an RSVP, a delivery, a trial ending, a reply. Discreto checks every 30 minutes. Mark a card <b>Handled</b> when you've dealt with it, <b>Hide</b> to clear it without doing anything, or <b>Not useful</b> so Discreto learns to skip mail like it.</p>
+      <p class="meta intro">New mail that asks something of you, checked every 30 minutes. <b>Not useful</b> teaches Discreto to skip mail like it.</p>
       <button id="triage">Check mail now</button>
       <ul id="cards"></ul>
     </div>
@@ -150,7 +151,7 @@
     </div>
 
     <div id="tab-memory" class="tab" hidden>
-      <p class="meta intro">What Discreto remembers about you and uses in every chat: preferences you tell it ("never archive mail from my bank"), and cards you marked Not useful. It saves a preference when you state one in Chat, or you can add one here.</p>
+      <p class="meta intro">What Discreto remembers and uses in every chat. State a preference in Chat, or add one here.</p>
       <form id="memory-form">
         <input id="memory-new" type="text" placeholder="Add something Discreto should remember" autocomplete="off">
         <button type="submit">Save</button>
@@ -159,7 +160,7 @@
       <ul id="memory"></ul>
       <details class="import">
         <summary class="meta">Import saved data from an old volume</summary>
-        <p class="meta">Pick a Discreto database file (for example valentin.sqlite3 recovered from an old volume). It goes only to the verified enclave and is merged into your saved data: memory, cards, approvals, history and the plan. Storage has to be unlocked first.</p>
+        <p class="meta">A Discreto database file (.sqlite3) from an old volume. It goes only to the verified enclave and is merged into your saved data. Unlock storage first.</p>
         <input id="import-file" type="file" accept=".sqlite3,.sqlite,.db,application/octet-stream">
         <button type="button" id="import-go" disabled>Import</button>
         <p id="import-msg" class="meta"></p>
@@ -185,6 +186,6 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=54"></script>
+  <script type="module" src="app.js?v=60"></script>
 </body>
 </html>

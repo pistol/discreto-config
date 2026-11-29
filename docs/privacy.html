@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'">
   <title>Discreto privacy policy</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
 <main class="doc">
   <h1>Discreto privacy policy</h1>
-  <p>Last updated: November 26, 2026</p>
+  <p>Last updated: November 29, 2026</p>
 
   <p>Discreto is a private, invitation-only email assistant run for its owner and a small number of testers. This page explains what it reads, what it does with that data and what it never does.</p>
 
@@ -24,17 +24,17 @@
   <h2>Where your data is processed</h2>
   <ul>
     <li>Discreto runs inside a Tinfoil confidential container, a hardware-isolated enclave whose code can be verified against this public repository. The web app checks that verification before it sends anything.</li>
-    <li>Email text is summarized by AI models that also run in Tinfoil enclaves.</li>
+    <li>Discreto reads email inside the enclave. To answer you, it sends email text to the AI model you pick. Tinfoil models run in attested enclaves. Venice and Phala are third-party providers: for Venice, Discreto checks the Intel TDX hardware but not the NVIDIA GPU evidence; for Phala, it checks the gateway and a signed receipt for each reply.</li>
+    <li>If you connect Claude, Claude gets Discreto's answers, not your raw email.</li>
     <li>What Discreto keeps (memory, cards, approvals and the run log) is stored on an encrypted volume inside the enclave. The volume stays locked until you unlock it from the web app with a key that only you hold; Tinfoil never has that key. Until you unlock it, Discreto works from memory, which is lost when the instance stops.</li>
     <li>Your Google refresh token is held in memory. To keep it across restarts, you store it yourself as an encrypted secret in Tinfoil. You can revoke it at any time at myaccount.google.com/permissions.</li>
   </ul>
 
   <h2>What Discreto never does</h2>
   <ul>
-    <li>It does not sell, rent or share your data with anyone.</li>
+    <li>It does not sell or rent your data, or share it beyond the model provider you pick and, if you connect it, Claude.</li>
     <li>It does not use your data for advertising.</li>
     <li>It does not use your data to train AI models.</li>
-    <li>No person reads your email, except you.</li>
   </ul>
 
   <h2>Google API Services</h2>

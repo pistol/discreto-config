@@ -1,19 +1,28 @@
 // Discreto web app.
 // The enclave is verified with Tinfoil's SecureClient before the access token
 // is ever sent. All API traffic then goes through client.fetch, which is bound
-// to the attested enclave. Every string from the server is rendered with
-// textContent, never as HTML, because card text comes from email. Chat replies
-// go through renderMarkdown, which builds DOM nodes the same way.
+// to the attested enclave. The token goes once, in an encrypted body, for a
+// session; every request after that is signed with the session's secret.
+// Every string from the server is rendered with textContent, never as HTML,
+// because card text comes from email. Chat replies go through renderMarkdown,
+// which builds DOM nodes the same way.
 import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=3"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
-import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=7";
+import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
+import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.59";
+const PAGE_VERSION = "0.0.60";
 
 const $ = (id) => document.getElementById(id);
+// Never inside another site's frame, where a page on top could steer a tap.
+const FRAMED = window.top !== window.self;
+if (FRAMED) {
+  document.body.hidden = true;
+  try { window.top.location.href = location.href; } catch {}
+}
 const TOKEN_KEY = "discreto_token";
 let client = null;
 const STORAGE_KEY = "discreto.storageKey";
@@ -25,7 +34,26 @@ let vaultUpdate = null;
 const BIO = (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) ? "Face ID" : "Touch ID";
 const GITHUB_KEY = "discreto.githubToken";
-let token = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+// Other pages on a github.io address share this page's storage, so no key is kept there.
+const SHARED = sharedSite();
+if (SHARED) { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(STORAGE_KEY); }
+// A typed GitHub token is kept for this tab only, or locked in the vault, never in plain
+// storage that outlives the tab. Older pages kept it in localStorage: move it.
+try {
+  const old = localStorage.getItem(GITHUB_KEY);
+  localStorage.removeItem(GITHUB_KEY);
+  if (old && !SHARED) sessionStorage.setItem(GITHUB_KEY, old);
+} catch {}
+const ghSaved = () => sessionStorage.getItem(GITHUB_KEY);
+// The access token stays in this page's memory, so a reload (the iPhone app's lock)
+// asks for Face ID or the token again. Only "Remember on this device" keeps it.
+// Older pages kept it for the tab: drop that.
+try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
+let token = localStorage.getItem(TOKEN_KEY);
+const enc = new TextEncoder();
+
+// A failed Face ID or Touch ID prompt in plain words; the browser's own text for a cancel is long.
+const bioWhy = (err) => (err && err.name === "NotAllowedError" ? "it was cancelled or timed out" : (err && err.message) || String(err));
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -47,22 +75,90 @@ function when(ts) {
 
 const RESTARTING = "Discreto is restarting. Try again in a minute; this page reconnects by itself.";
 
+// The session: its id and a key made from its secret, in this page's memory only.
+let session = null;
+let sessionOpening = null;
+
+async function openSession() {
+  const res = await client.fetch(`${ENCLAVE_URL}/api/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: enc.encode(JSON.stringify({ token })),
+  });
+  if (!res.ok) {
+    let detail = "";
+    try { detail = (await res.json()).detail || ""; } catch {}
+    const err = new Error(`${detail || "Sign-in failed"} (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  session = lastSkewSession = await sessionFrom(await res.json());
+  return session;
+}
+
+const SIGNED_OUT = "Signed out.";
+
+function ensureSession() {
+  if (session) return Promise.resolve(session);
+  // Signed out: ask for nothing, so a tab left open sends no sign-in that counts as use.
+  if (!token) {
+    const err = new Error(SIGNED_OUT);
+    err.signedOut = true;
+    return Promise.reject(err);
+  }
+  return (sessionOpening ||= openSession().finally(() => { sessionOpening = null; }));
+}
+
+// The body is turned into bytes once, so the signature covers exactly what is sent.
+async function signedFetch(s, path, method, bytes) {
+  const url = `${ENCLAVE_URL}${path}`;
+  const headers = { Authorization: await authHeader(s, method, url, bytes) };
+  if (bytes) headers["Content-Type"] = "application/json";
+  return client.fetch(url, { method, headers, body: bytes || undefined });
+}
+
+async function detailOf(res) {
+  if (res.status !== 401) return "";
+  try { return (await res.json()).detail || ""; } catch { return ""; }
+}
+
+const CLOCK_OFF = "Your device clock is off by more than 2 minutes. Fix it in Settings, then try again.";
+let lastSkewSession = null; // the last session's clock reading, kept after it ends
+
+function endSession() {
+  const s = session;
+  session = null;
+  if (s && client) signedFetch(s, "/api/session/end", "POST", null).catch(() => {});
+}
+
 async function api(path, { method = "GET", body } = {}) {
-  let res;
+  // Reads go inside an encrypted POST; the reply is the read's own status and body.
+  if (method === "GET") ({ path, method, body } = readRequest(path));
+  const bytes = body ? enc.encode(JSON.stringify(body)) : null;
+  let res, detail;
   try {
-    res = await client.fetch(`${ENCLAVE_URL}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(body ? { "Content-Type": "application/json" } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    res = await signedFetch(await ensureSession(), path, method, bytes);
+    detail = await detailOf(res);
+    // After a restart, or when the session ran out: sign in again, once.
+    if (detail === "session expired") {
+      session = null;
+      res = await signedFetch(await ensureSession(), path, method, bytes);
+      detail = await detailOf(res);
+    }
   } catch (err) {
+    if (err.signedOut) throw err;
+    if (err.status === 401 || err.status === 403) {
+      signOut();
+      throw new Error("Your token was not accepted.");
+    }
+    if (err.status === 404) throw new Error("Discreto's server is older than this page. Start it again to update it.");
+    if (err.status && ![502, 503, 504].includes(err.status)) throw err;
     watchRestart();
     throw new Error(RESTARTING);
   }
   if (res.status === 401) {
+    // The broker turns away a signature whose time is off; that's the clock, not the token.
+    if (detail === "clock skew" || (detail === "bad session signature" && clockOff(session || lastSkewSession))) throw new Error(CLOCK_OFF);
     signOut();
     throw new Error("Your token was not accepted.");
   }
@@ -71,27 +167,34 @@ async function api(path, { method = "GET", body } = {}) {
     throw new Error(RESTARTING);
   }
   if (!res.ok) {
-    let detail = res.statusText;
+    detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch {}
-    throw new Error(detail ? `${detail} (${res.status})` : `Request failed (${res.status})`);
+    const err = new Error(detail ? `${detail} (${res.status})` : `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
 
 // While Discreto restarts (an update, or a crash), show one banner and reconnect when it's back.
+// Still down after two minutes means it stopped (an idle stop): offer Start instead.
 let restartWatch = null;
 function watchRestart() {
   if (restartWatch) return;
   $("restart-banner").hidden = false;
+  const t0 = Date.now();
   restartWatch = setInterval(async () => {
-    if (!(await isUp())) return;
+    const up = await isUp();
+    if (!restartWatch || (!up && Date.now() - t0 < 120000)) return;
     clearInterval(restartWatch);
     restartWatch = null;
     $("restart-banner").hidden = true;
+    if (!up) { showStoppedPage(); return; }
+    // Back while signing in: finish signing in.
+    if ($("app").hidden) { if (token && $("stopped").hidden) start(); return; }
     loadHeader();
     checkStorage();
-    const active = document.querySelector("nav button.active");
-    if (active) showTab(active.dataset.tab);
+    reloadActive();
   }, 5000);
 }
 
@@ -101,6 +204,7 @@ let verifyDoc = null, verifyError = "", runInfo = null;
 
 async function verify() {
   const badge = $("verify");
+  session = null;
   try {
     client = new SecureClient({ enclaveURL: ENCLAVE_URL, configRepo: CONFIG_REPO });
     await client.ready();
@@ -132,11 +236,14 @@ async function verify() {
 // Session
 
 function signOut() {
+  endSession();
+  clearInterval(badgeTimer);
+  badgeTimer = null;
   token = null;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(STORAGE_KEY);
-  localStorage.removeItem(GITHUB_KEY);
-  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(GITHUB_KEY);
+  storageOpen = false;
   $("app").hidden = true;
   $("topbar").hidden = false;
   $("idle-note").hidden = false;
@@ -147,15 +254,22 @@ function signOut() {
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   token = $("token").value.trim();
-  (($("remember").checked) ? localStorage : sessionStorage).setItem(TOKEN_KEY, token);
+  if ($("remember").checked) localStorage.setItem(TOKEN_KEY, token);
   $("token").value = "";
   await start();
 });
 
+let started = false;
+let badgeTimer = null;
 async function start() {
+  endSession();
+  storageOpen = false;
   try {
+    // Opens the session first, then checks it works.
     await api("/api/cards");
   } catch (err) {
+    // The sign-in box may be hidden (a saved token): show it, without asking for Face ID again.
+    if ($("login").hidden && $("stopped").hidden) showLogin(false);
     alertLine(err.message);
     return;
   }
@@ -174,7 +288,10 @@ async function start() {
   saveVault();
   loadHeader();
   loadModels();
-  setInterval(() => { if (document.visibilityState === "visible") refreshBadges(); }, 60000);
+  // Started again after a sign-out, which stopped the badge timer.
+  badgeTimer ||= setInterval(() => { if (document.visibilityState === "visible") refreshBadges(); }, 60000);
+  if (started) return;
+  started = true;
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshBadges(); });
 }
 
@@ -271,16 +388,28 @@ function showStopped() {
   const badge = $("verify");
   badge.textContent = "Stopped";
   badge.className = "badge pending";
-  $("gh-token").hidden = Boolean(localStorage.getItem(GITHUB_KEY)) || hasVault();
+  $("gh-token").hidden = Boolean(ghSaved() || githubMem) || hasVault();
   if (hasVault()) $("start-btn").textContent = `Start with ${BIO}`;
   $("stopped").hidden = false;
+}
+
+// Discreto stopped while this page was open: the same Start page as on a fresh visit.
+function showStoppedPage() {
+  $("app").hidden = true;
+  $("login").hidden = true;
+  $("topbar").hidden = false;
+  $("idle-note").hidden = true;
+  $("start-btn").disabled = false;
+  $("stopped-msg").textContent = "Discreto stopped. Starting it takes about a minute.";
+  showStopped();
+  syncApp();
 }
 
 $("start-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const msg = $("stopped-msg");
   const btn = $("start-btn");
-  let gh = localStorage.getItem(GITHUB_KEY) || githubMem || $("gh-token").value.trim();
+  let gh = ghSaved() || githubMem || $("gh-token").value.trim();
   // One Touch ID here opens every key: the GitHub token to start Discreto, then the
   // access token and storage key to sign in and unlock once it's up.
   if (hasVault() && !startSecrets && !gh) {
@@ -292,7 +421,7 @@ $("start-form").addEventListener("submit", async (e) => {
     } catch (err) {
       // A token typed here still starts Discreto; only an empty box stops at the error.
       $("gh-token").hidden = false;
-      msg.textContent = `${BIO} didn't open the keys saved on this device. Enter the GitHub token to start Discreto. (${err.message})`;
+      msg.textContent = `${BIO} didn't open the saved keys: ${bioWhy(err)}. Enter the GitHub token instead.`;
       return;
     }
     if (!gh) { $("gh-token").hidden = false; msg.textContent = `No GitHub token is saved with ${BIO} yet. Enter one once.`; return; }
@@ -314,7 +443,7 @@ $("start-form").addEventListener("submit", async (e) => {
   }
   if (!res.ok) {
     if ([401, 403, 404].includes(res.status)) {
-      localStorage.removeItem(GITHUB_KEY);
+      sessionStorage.removeItem(GITHUB_KEY);
       githubMem = null;
       $("gh-token").hidden = false;
     }
@@ -326,26 +455,32 @@ $("start-form").addEventListener("submit", async (e) => {
     btn.disabled = false;
     return;
   }
+  let warn = "";
   if (hasVault()) {
     githubMem = gh;
     // A token typed before Touch ID opened the vault used to stay in memory only.
     // Open it now so the token is saved and the next Start needs no typing.
     msg.textContent = `Started. ${BIO} saves the GitHub token on this device...`;
     try {
-      if (!vaultUpdate) vaultUpdate = (await openKeys()).update;
+      // This one prompt also opens the keys for signing in once Discreto is up.
+      if (!vaultUpdate) {
+        const v = await openKeys();
+        vaultUpdate = v.update;
+        startSecrets = startSecrets || v.secrets;
+      }
       await vaultUpdate({ githubToken: gh });
     } catch (err) {
-      showToast(`Started, but the GitHub token wasn't saved with ${BIO}: ${err.message}`);
+      warn = ` The GitHub token wasn't saved with ${BIO}: ${bioWhy(err)}.`;
     }
   } else {
-    localStorage.setItem(GITHUB_KEY, gh);
+    sessionStorage.setItem(GITHUB_KEY, gh);
   }
   $("gh-token").value = "";
   $("gh-token").hidden = true;
   const t0 = Date.now();
   while (Date.now() - t0 < 240000) {
     await sleep(3000);
-    msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s`;
+    msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.${warn}`;
     if (await isUp()) {
       // Without saved keys there's nothing to carry over, so reload as before.
       if (!startSecrets) { location.reload(); return; }
@@ -364,11 +499,7 @@ let startSecrets = null;
 async function resumeAfterStart(secrets) {
   $("stopped").hidden = true;
   if (!(await verify())) return;
-  if (secrets.token) {
-    token = secrets.token;
-    // Kept for this tab only, as with Touch ID sign-in.
-    sessionStorage.setItem(TOKEN_KEY, token);
-  }
+  if (secrets.token) token = secrets.token;
   storageKeyMem = secrets.storageKey || storageKeyMem;
   if (token) { await start(); return; }
   showLogin();
@@ -385,6 +516,8 @@ async function unlockStorage(key, initialize) {
   try {
     const res = await api("/api/storage/unlock", { method: "POST", body: { key, initialize } });
     $("storage").hidden = true;
+    storageOpen = true;
+    syncApp();
     // Only a key the volume itself accepted gets saved as the working key.
     lastKeyChecked = !(res && res.verified === false);
     // Counts read before the unlock came from the empty locked database, so read them again.
@@ -404,10 +537,14 @@ function reloadActive() {
   if (active) showTab(active.dataset.tab);
 }
 
+// Whether storage is unlocked; the iPhone app gets tabs and badges only after that.
+let storageOpen = false;
 async function checkStorage() {
   let state;
   try { state = (await api("/api/storage")).state; } catch { return; }
-  if (state !== "locked") { $("storage").hidden = true; return; }
+  storageOpen = state !== "locked";
+  syncApp();
+  if (storageOpen) { $("storage").hidden = true; return; }
   const saved = storageKeyMem || localStorage.getItem(STORAGE_KEY);
   if (saved) {
     if (await unlockStorage(saved, false)) return;
@@ -448,7 +585,7 @@ async function bioUnlock(auto) {
   let v;
   try { v = await openKeys(); }
   catch (err) {
-    if (!auto) showStorageManual(`${BIO} didn't open the saved keys: ${err.message}`);
+    if (!auto) showStorageManual(`${BIO} didn't open the saved keys: ${bioWhy(err)}`);
     return;
   } finally { bioUnlocking = false; }
   vaultUpdate = v.update;
@@ -484,17 +621,13 @@ $("storage-show").addEventListener("click", async () => {
     let bytes = "not valid base64";
     try { bytes = `${atob(key).length} bytes`; } catch {}
     $("storage-shown").textContent = key;
-    $("storage-shown-info").textContent = `Key ${where}: ${key.length} characters, ${bytes}, fingerprint ${fp}. Hidden again in 60 seconds.`;
+    $("storage-shown-info").textContent = `Key ${where}: ${key.length} characters, ${bytes}, fingerprint ${fp}. Hidden again in 60 seconds. Tap it to select it. A copied key can sync to your other Apple devices through the clipboard.`;
     $("storage-reveal").hidden = false;
     clearTimeout(revealTimer);
     revealTimer = setTimeout(hideKey, 60000);
   } catch (err) {
-    $("storage-msg").textContent = `${BIO} didn't open the saved keys: ${err.message}`;
+    $("storage-msg").textContent = `${BIO} didn't open the saved keys: ${bioWhy(err)}`;
   }
-});
-$("storage-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("storage-shown").textContent); showToast("Copied."); }
-  catch { showToast("Couldn't copy; select the key and copy it by hand."); }
 });
 $("storage-hide").addEventListener("click", hideKey);
 
@@ -507,7 +640,7 @@ $("storage-form").addEventListener("submit", async (e) => {
     // With a Touch ID vault, a key that works replaces the saved one.
     if (lastKeyChecked && hasVault() && !vaultUpdate) {
       try { vaultUpdate = (await openKeys()).update; await vaultUpdate({ storageKey: key }); }
-      catch (err) { showToast(`Unlocked, but the key wasn't saved with ${BIO}: ${err.message}`); }
+      catch (err) { showToast(`Unlocked, but the key wasn't saved with ${BIO}: ${bioWhy(err)}`); }
     }
     $("storage-key").value = "";
     reloadActive();
@@ -563,7 +696,7 @@ async function openKeys() {
 
 // With keys saved here, the page is one button and asks for Face ID or Touch ID straight
 // away; the token form and Forget appear only when that fails or on "Other ways to sign in".
-function showLogin() {
+function showLogin(auto = true) {
   $("login").hidden = false;
   const bio = hasVault();
   $("login-passkey-box").hidden = !bio;
@@ -571,7 +704,7 @@ function showLogin() {
   $("login-other").hidden = false;
   $("login-forget").hidden = !bio;
   $("login-passkey-msg").hidden = true;
-  if (bio) bioSignIn(true);
+  if (bio && auto) bioSignIn(true);
 }
 
 function showLoginManual(why) {
@@ -588,13 +721,11 @@ async function bioSignIn(auto) {
     const v = await openKeys();
     vaultUpdate = v.update;
     token = v.secrets.token;
-    // Kept for this tab only, so a reload doesn't ask again.
-    if (token) sessionStorage.setItem(TOKEN_KEY, token);
     storageKeyMem = v.secrets.storageKey || null;
     githubMem = v.secrets.githubToken || null;
   } catch (err) {
     // Asked on load, a browser may want a tap first: then just the button stays.
-    if (!auto) showLoginManual(`${BIO} didn't open the saved keys: ${err.message}`);
+    if (!auto) showLoginManual(`${BIO} didn't open the saved keys: ${bioWhy(err)}`);
     return;
   } finally { bioBusy = false; }
   if (!token) { showLoginManual(`No access token is saved with ${BIO} yet. Enter it once.`); return; }
@@ -605,7 +736,7 @@ $("login-passkey").addEventListener("click", () => bioSignIn(false));
 $("login-other").addEventListener("click", () => showLoginManual());
 
 const SKIP_PUBLISHED = "discreto.skipPublished";
-$("login-forget").addEventListener("click", () => {
+armTwoTaps($("login-forget"), "Tap again to forget the keys", () => {
   forgetVault();
   localStorage.setItem(SKIP_PUBLISHED, "1");
   $("login-passkey-box").hidden = true;
@@ -615,10 +746,12 @@ $("login-forget").addEventListener("click", () => {
 
 async function offerPasskey() {
   const box = $("passkey-offer");
-  if (hasVault() || localStorage.getItem("discreto.passkeyDeclined") || !(await passkeysAvailable())) return;
+  if (SHARED || hasVault() || localStorage.getItem("discreto.passkeyDeclined") || !(await passkeysAvailable())) return;
+  $("passkey-offer-text").textContent = `Sign in with ${BIO} next time? Your keys get locked with a passkey on this device.`;
+  $("passkey-save").textContent = `Use ${BIO}`;
   // The one setup should also reach other devices, which takes the GitHub token.
   $("passkey-gh").placeholder = `GitHub token, so your other devices get ${BIO} too`;
-  $("passkey-gh").hidden = Boolean(githubMem || localStorage.getItem(GITHUB_KEY));
+  $("passkey-gh").hidden = Boolean(githubMem || ghSaved());
   box.hidden = false;
 }
 
@@ -645,24 +778,25 @@ $("passkey-save").addEventListener("click", async () => {
     githubMem = typed;
   }
   msg.textContent = `Follow the ${BIO} prompt...`;
+  let v;
   try {
-    await createVault({
+    v = await createVault({
       token,
       storageKey: storageKeyMem || localStorage.getItem(STORAGE_KEY),
-      githubToken: githubMem || localStorage.getItem(GITHUB_KEY),
+      githubToken: githubMem || ghSaved(),
     });
   } catch (err) {
-    msg.textContent = `Not saved: ${err.message}`;
+    msg.textContent = `Not saved: ${bioWhy(err)}`;
     return;
   }
-  const v = await openKeys().catch(() => null);
-  if (v) { vaultUpdate = v.update; githubMem = githubMem || v.secrets.githubToken || null; }
+  // Already open: saving more later needs no second prompt.
+  vaultUpdate = v.update;
+  githubMem = githubMem || v.secrets.githubToken || null;
   localStorage.removeItem(SKIP_PUBLISHED);
-  // Plain copies go away; from now on the keys come out only with Touch ID.
+  // Plain copies go away; from now on the keys come out only with Face ID or Touch ID.
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(STORAGE_KEY);
-  localStorage.removeItem(GITHUB_KEY);
-  sessionStorage.setItem(TOKEN_KEY, token);
+  sessionStorage.removeItem(GITHUB_KEY);
   $("passkey-offer").hidden = true;
   $("passkey-gh").value = "";
   showToast(`Saved. Next time, sign in with ${BIO}.`);
@@ -678,7 +812,7 @@ const VAULT_WORKFLOW = "save-vault.yml";
 const VAULT_SAVED = "discreto.vaultSaveAsked";
 async function saveVault() {
   const file = vaultFile();
-  const gh = githubMem || localStorage.getItem(GITHUB_KEY);
+  const gh = githubMem || ghSaved();
   if (!file || !gh) return;
   const ct = JSON.parse(file).ct;
   // The public copy can lag a few minutes behind a save, so ask once per version
@@ -707,8 +841,8 @@ const GITHUB_DECLINED = "discreto.githubDeclined";
 function offerGithub() {
   // Only where Face ID opened the keys in this session: keys this device can't open
   // (old ones from another address) can't take a token, and asking would only fail.
-  if (!vaultUpdate || githubMem || localStorage.getItem(GITHUB_KEY) || localStorage.getItem(GITHUB_DECLINED)) return;
-  $("github-offer-text").textContent = `Add your GitHub token once, so your other devices can unlock with ${BIO} and you can start Discreto from here when it's stopped. It's locked with ${BIO} like your other keys.`;
+  if (!vaultUpdate || githubMem || ghSaved() || localStorage.getItem(GITHUB_DECLINED)) return;
+  $("github-offer-text").textContent = `Add your GitHub token, so other devices can unlock with ${BIO} and this page can start Discreto. It's locked with ${BIO} too.`;
   $("github-offer").hidden = false;
 }
 
@@ -723,7 +857,7 @@ $("github-form").addEventListener("submit", async (e) => {
   try {
     if (!vaultUpdate) vaultUpdate = (await openKeys()).update;
     await vaultUpdate({ githubToken: gh });
-  } catch (err) { msg.textContent = `Not saved: ${err.message}`; return; }
+  } catch (err) { msg.textContent = `Not saved: ${bioWhy(err)}`; return; }
   githubMem = gh;
   $("github-token-add").value = "";
   $("github-offer").hidden = true;
@@ -742,14 +876,37 @@ $("passkey-later").addEventListener("click", () => {
   $("passkey-offer").hidden = true;
 });
 
+// Toasts go in one live region, so a screen reader reads them out.
 function showToast(text) {
   const p = el("p", text, "meta toast");
-  $("app").prepend(p);
+  $("toasts").append(p);
   setTimeout(() => p.remove(), 6000);
+}
+
+// Two taps for a step that changes things: the first arms the button for five seconds,
+// and a second tap within 0.8 s is the same double tap, so it doesn't confirm.
+function armTwoTaps(b, armedText, run) {
+  let at = 0, timer = null, label = "";
+  b.addEventListener("click", (e) => {
+    if (!at) {
+      at = Date.now();
+      label = b.textContent;
+      b.textContent = armedText;
+      timer = setTimeout(() => { at = 0; b.textContent = label; }, 5000);
+      return;
+    }
+    if (Date.now() - at < 800) return;
+    clearTimeout(timer);
+    at = 0;
+    b.textContent = label;
+    run(e);
+  });
+  return b;
 }
 
 function alertLine(text) {
   const p = el("p", text, "meta");
+  p.setAttribute("role", "alert");
   $("login").prepend(p);
   setTimeout(() => p.remove(), 6000);
 }
@@ -764,7 +921,7 @@ const tabFromHash = () => { const h = location.hash.slice(1); return TABS.includ
 // The open tab lives in the address (#approvals), so a reload or a shared link opens the same tab.
 function showTab(name) {
   if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "chat" ? location.pathname + location.search : `#${name}`);
-  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll("nav button[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== `tab-${name}`; });
   clearError(name);
   if (loaders[name]) loaders[name]().then(() => markSeen(name)).catch((err) => showError(name, err));
@@ -774,9 +931,11 @@ function showTab(name) {
 // In the iPhone app, its own tab bar stands in for the rail's tab buttons.
 function syncApp() {
   if (!inApp) return;
+  // Until signed in with storage unlocked, the app shows no tab bar and no badges.
+  if ($("app").hidden || !storageOpen) { tellApp({ event: "state", signedIn: false }); return; }
   const counts = {};
-  for (const t of ["chat", "cards", "approvals", "memory", "log"]) counts[t] = badgeOf($(`count-${t}`));
-  tellApp({ event: "state", signedIn: !$("app").hidden, tab: tabFromHash(), counts });
+  for (const t of TABS) counts[t] = badgeOf($(`count-${t}`));
+  tellApp({ event: "state", signedIn: true, tab: tabFromHash(), counts });
 }
 
 function clearError(name) {
@@ -789,7 +948,7 @@ function showError(name, err) {
   $(`tab-${name}`).prepend(el("p", err.message, "tab-error"));
 }
 
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+document.querySelectorAll("nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 window.addEventListener("hashchange", () => { if (!$("app").hidden) showTab(tabFromHash()); });
 
 // Chat
@@ -1019,6 +1178,23 @@ function openModelMenu() {
   menu.hidden = false;
   $("model-trigger").setAttribute("aria-expanded", "true");
   placeModelMenu();
+  focusMenu(menu);
+}
+
+// Menus take focus when they open, move with the arrow keys and give it back on Escape.
+function focusMenu(menu) {
+  (menu.querySelector(".m-row.selected") || menu.querySelector(".m-row"))?.focus();
+}
+function menuKeys(menu, trigger, close) {
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); close(); trigger.focus(); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = [...menu.querySelectorAll(".m-row")];
+    if (!rows.length) return;
+    e.preventDefault();
+    const i = rows.indexOf(document.activeElement);
+    rows[(i + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length].focus();
+  });
 }
 // Open toward whichever side of the trigger has more room, like Tinfoil Chat's menu.
 function placeModelMenu() {
@@ -1042,6 +1218,7 @@ $("model-trigger").addEventListener("click", (e) => {
   $("model-menu").hidden ? openModelMenu() : closeModelMenu();
 });
 $("model-menu").addEventListener("click", (e) => e.stopPropagation());
+menuKeys($("model-menu"), $("model-trigger"), closeModelMenu);
 document.addEventListener("click", () => { if (!$("model-menu").hidden) closeModelMenu(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("model-menu").hidden) closeModelMenu(); });
 
@@ -1388,6 +1565,7 @@ async function openChatsMenu() {
     return;
   }
   renderChatsMenu();
+  focusMenu(menu);
 }
 
 function placeChatsMenu() {
@@ -1429,7 +1607,11 @@ async function askDelete(c, del) {
     setTimeout(() => { if (del.isConnected) renderChatsMenu(); }, 4000);
     return;
   }
-  try { await api(`/api/chats/${encodeURIComponent(c.id)}`, { method: "DELETE" }); } catch { return; }
+  try { await api(`/api/chats/${encodeURIComponent(c.id)}`, { method: "DELETE" }); } catch (err) {
+    showToast(`Not deleted: ${err.message}`);
+    renderChatsMenu();
+    return;
+  }
   chatList = chatList.filter((x) => x.id !== c.id);
   if (c.id === chatId) startChat();
   renderChatsMenu();
@@ -1440,6 +1622,7 @@ $("chat-list").addEventListener("click", (e) => {
   $("chats-menu").hidden ? openChatsMenu() : closeChatsMenu();
 });
 $("chats-menu").addEventListener("click", (e) => e.stopPropagation());
+menuKeys($("chats-menu"), $("chat-list"), closeChatsMenu);
 document.addEventListener("click", () => { if (!$("chats-menu").hidden) closeChatsMenu(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("chats-menu").hidden) closeChatsMenu(); });
 
@@ -1487,7 +1670,10 @@ function decisionCard(it, { asking = false } = {}) {
   const opts = el("div", null, "dec-opts");
   it.options.forEach((o, n) => {
     const row = el("div", null, "dec-opt");
-    const b = button(o.label, () => choose(it, n, card), "dec-btn");
+    // An option with steps changes Gmail, so it takes a second tap.
+    const b = o.steps?.length
+      ? armTwoTaps(button(o.label, () => {}, "dec-btn"), "Tap again to confirm", () => choose(it, n, card))
+      : button(o.label, () => choose(it, n, card), "dec-btn");
     if (o.unavailable) { b.disabled = true; b.title = "This option's steps are gone. Ask Discreto to propose it again."; }
     row.append(b);
     const what = el("div", null, "dec-what");
@@ -1509,13 +1695,21 @@ async function choose(it, n, card) {
   const status = el("div", `Running: ${it.options[n].label}...`, "dec-status");
   card.append(status);
   try {
-    const out = await api(`/api/plan/${encodeURIComponent(it.id)}/choose`, { method: "POST", body: { option: n } });
+    const out = await api(`/api/plan/${encodeURIComponent(it.id)}/choose`, { method: "POST", body: pickBody(it, n) });
     const words = (out.results || []).map((r) => r.result?.error ? `Failed: ${r.result.error}` : resultWords(r.tool, r.result)).filter(Boolean);
     const msg = `You chose **${out.chosen}** for "${it.text}".${words.length ? " " + words.join(" ") : ""}${out.status === "failed" ? " A step failed, so the rest didn't run." : ""}`;
     addMessage("assistant", msg, { cls: out.status === "failed" ? "error" : "note" });
     if (chatId) api(`/api/chats/${encodeURIComponent(chatId)}/note`, { method: "POST", body: { text: msg } }).catch(() => {});
     refreshBadges();
   } catch (err) {
+    // The decision changed after it was shown: show it as it is now, and run nothing.
+    if (err.status === 409) {
+      await loadDecisions();
+      const box = $("decisions");
+      box.hidden = false;
+      box.prepend(el("div", "This changed since you saw it. Look again before you pick.", "dec-status bad"));
+      return;
+    }
     status.textContent = err.message;
     status.classList.add("bad");
     card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
@@ -1914,16 +2108,8 @@ async function loadApprovals() {
 
 // One tap arms it, a second tap within five seconds runs each step in turn.
 function approveAllButton(cards, n) {
-  let armed = false;
-  let timer = null;
-  const b = button(`Approve all ${n}`, async () => {
-    if (!armed) {
-      armed = true;
-      b.textContent = `Tap again to approve all ${n}`;
-      timer = setTimeout(() => { armed = false; b.textContent = `Approve all ${n}`; }, 5000);
-      return;
-    }
-    clearTimeout(timer);
+  const b = button(`Approve all ${n}`, () => {}, "primary");
+  return armTwoTaps(b, `Tap again to approve all ${n}`, async () => {
     b.disabled = true;
     const todo = cards.filter((c) => c.approve);
     for (let i = 0; i < todo.length; i++) {
@@ -1933,8 +2119,7 @@ function approveAllButton(cards, n) {
     }
     b.textContent = `All ${todo.length} approved`;
     setTimeout(loadApprovals, 3000);
-  }, "primary");
-  return b;
+  });
 }
 
 // Opens Gmail's own search for the mail a step would touch, in the account Discreto works on.
@@ -2043,7 +2228,9 @@ async function loadMemory() {
     const li = el("li");
     li.append(el("div", f.statement), el("div", `${from[f.source] || f.source || "Learned in chat"} · ${since(f.created)}`, "meta"));
     const actions = el("div", null, "actions");
-    actions.append(button("Forget", async () => { await api(`/api/memory/${f.id}`, { method: "DELETE" }); loadMemory(); }, "danger"));
+    actions.append(button("Forget", async () => {
+      try { await api(`/api/memory/${f.id}`, { method: "DELETE" }); await loadMemory(); } catch (err) { showError("memory", err); }
+    }, "danger"));
     li.append(actions);
     list.append(li);
   }
@@ -2342,7 +2529,7 @@ $("pause").addEventListener("click", async () => {
   try {
     const out = await api("/api/pause", { method: "POST", body: { paused: !paused } });
     paintPause(out.paused);
-  } catch (err) { alertLine(err.message); }
+  } catch (err) { showToast(err.message); }
   b.disabled = false;
 });
 
@@ -2369,10 +2556,10 @@ function paintVerify(stateName) {
 
 // How a chat stays private, end to end: what the checks below protect.
 const PRIVACY_POINTS = [
-  "Your messages go from this page straight into Discreto's enclave, over a connection whose keys this page checks against the hardware's attestation before it sends anything.",
-  "Inside, Discreto keeps your chats and memory on a disk only your storage key unlocks. Tinfoil and the cloud host can't see into the enclave.",
-  "Every model Discreto uses also runs in attested hardware: Tinfoil's models, Venice with end-to-end encryption, or Phala. Each reply names the model that ran.",
-  "Your mail itself still lives in Gmail. Discreto reads it from there and never sends it anywhere else.",
+  "Your messages are encrypted to a key this page checked against the enclave's attestation.",
+  "Discreto reads your mail inside the enclave, and keeps chats and memory on a disk only your storage key unlocks.",
+  "To answer, it sends mail text to the model you pick. Tinfoil models run in attested enclaves. Venice and Phala are third-party routes, with the checks shown below.",
+  "If you connect Claude, Claude gets Discreto's answers, not your raw mail.",
 ];
 
 function privacyExplainer() {
@@ -2394,7 +2581,7 @@ function privacyExplainer() {
     el("span", "⇄", "vd-arrow"),
     node("Discreto enclave", ["Agent and mail tools", "Storage only your key opens"]),
     el("span", "⇄", "vd-arrow"),
-    node("Model enclaves", ["Tinfoil, Venice, Phala", "Attested before each use"]),
+    node("Model you pick", ["Tinfoil: attested enclave", "Venice, Phala: checks below"]),
   );
   box.append(list, flow);
   return box;
@@ -2417,7 +2604,7 @@ const VERIFY_GROUPS = [
     lead: "Your messages are encrypted to keys made inside the enclave, and this page checked those keys before sending anything.",
     key: ["Enclave encryption key", (d) => d.hpkePublicKey || d.tlsPublicKey],
     more: (d) => [
-      ["text", "The attestation names the keys the enclave holds. This page only talks to Discreto over a connection using those keys, so no one in between, Tinfoil or the cloud host included, can read your traffic."],
+      ["text", "The attestation names the keys the enclave holds. What this page sends, and each reply, is encrypted to that HPKE key, so no one in between, Tinfoil or the cloud host included, can read it."],
       ["TLS key fingerprint", d.tlsPublicKey],
       ["HPKE public key", d.hpkePublicKey],
     ] },
@@ -2617,7 +2804,7 @@ function renderVerify() {
   body.replaceChildren();
   const banner = el("div", null, `vd-banner ${ok ? "ok" : "bad"}`);
   banner.append(el("p", ok
-    ? "Your messages are encrypted end to end to Discreto, running inside a secure hardware enclave. Nothing was sent until every check below passed."
+    ? "Discreto runs in a hardware enclave. This page sent nothing until the checks below passed."
     : `This page did not send anything to Discreto, because a check failed${verifyError ? `: ${verifyError}` : "."}`));
   if (platformName(doc)) banner.append(el("p", `Hardware attested by: ${platformName(doc)}`, "vd-hw"));
   body.append(banner, privacyExplainer());
@@ -2655,10 +2842,13 @@ if (inApp) {
   globalThis.discretoShell = Object.freeze({
     showTab(name) { if (!$("app").hidden && TABS.includes(name)) showTab(name); },
     // A new chat with the question typed in. It waits for Send, so nothing goes out unseen.
+    // A half-typed message is kept, in its chat: the question goes after it, on a new line.
     ask(text) {
       if ($("app").hidden) return;
-      startChat();
-      $("chat-input").value = String(text || "").slice(0, 4000);
+      const typed = $("chat-input").value.trim();
+      if (typed) { showTab("chat"); $("chat-input").focus(); } else startChat();
+      const q = String(text || "");
+      $("chat-input").value = (typed ? `${typed}\n${q}` : q).slice(0, 4000);
       autoGrow();
     },
     newChat() { if (!$("app").hidden) startChat(); },
@@ -2671,9 +2861,31 @@ if (inApp) {
   });
 }
 
+$("blocked-retry").addEventListener("click", () => location.reload());
+
+if (SHARED) {
+  for (const id of ["remember", "storage-remember"]) {
+    const box = $(id);
+    box.checked = false; box.disabled = true; box.hidden = true;
+    box.parentElement.lastChild.textContent = "Keys aren't remembered on a github.io address.";
+  }
+}
+
+// "Remember on this device" keeps keys unencrypted, so where a passkey can lock them
+// with Face ID or Touch ID instead (offered once signed in), the box isn't shown.
+async function paintRemember() {
+  if (SHARED) return;
+  const passkeyFirst = hasVault() || (!localStorage.getItem("discreto.passkeyDeclined") && await passkeysAvailable());
+  for (const id of ["remember", "storage-remember"]) {
+    $(id).checked = false;
+    $(id).parentElement.hidden = passkeyFirst;
+  }
+}
+
 // Boot
 
 (async () => {
+  if (FRAMED) return;
   // A new device picks up the encrypted keys from the config repo; Touch ID or
   // Face ID with the synced passkey opens them.
   // "Forget" on this device also stops that, until keys are saved here again.
@@ -2682,6 +2894,7 @@ if (inApp) {
   if (!(await isUp())) { showStopped(); return; }
   if (!(await verify())) return;
   for (const b of document.querySelectorAll("button.bio")) b.textContent = `Unlock with ${BIO}`;
+  await paintRemember();
   if (token) await start();
   else showLogin();
 })();

@@ -12,6 +12,13 @@
 const VAULT_KEY = "discreto.vault";
 // Set when this device took its vault from the config repo rather than making it here.
 const ADOPTED = "discreto.vaultAdopted";
+// A newer published copy waits here until it opens with the passkey, so a broken or
+// older file in the config repo can't replace keys that work. Each seal counts up a
+// number inside the ciphertext; this device keeps the one its copy has, and a copy
+// that failed is remembered so it isn't tried again.
+const NEXT = "discreto.vaultNext";
+const COUNT = "discreto.vaultN";
+const SKIP = "discreto.vaultSkip";
 const HOST = /^[a-z0-9.-]{1,253}$/;
 // A passkey works only on the site it was made on, so each vault names that site.
 const here = () => (globalThis.location && globalThis.location.hostname) || "";
@@ -33,8 +40,13 @@ export function hasVault() {
 }
 
 export function forgetVault() {
-  localStorage.removeItem(VAULT_KEY);
-  localStorage.removeItem(ADOPTED);
+  for (const k of [VAULT_KEY, ADOPTED, NEXT, COUNT, SKIP]) localStorage.removeItem(k);
+}
+
+// Any page on a github.io account address shares this page's storage and passkeys,
+// so nothing is saved there.
+export function sharedSite() {
+  return here().endsWith(".github.io");
 }
 
 // Only the four fields the vault needs, each plain base64 of a sane size, plus the
@@ -62,9 +74,10 @@ function opensHere(v) {
   return v.host ? v.host === here() : here().endsWith(".github.io");
 }
 
-function localVault() {
-  try { return clean(JSON.parse(localStorage.getItem(VAULT_KEY) || "null")); } catch { return null; }
+function stored(k) {
+  try { return clean(JSON.parse(localStorage.getItem(k) || "null")); } catch { return null; }
 }
+const localVault = () => stored(VAULT_KEY);
 
 // The encrypted vault as a file to add to the config repo, or null if there is none.
 export function vaultFile() {
@@ -88,18 +101,24 @@ export async function publishedVault(configRepo) {
   }
 }
 
-// Keep the published copy, so Touch ID or Face ID with the synced passkey opens it.
-// A device with nothing saved takes it. So does one whose vault also came from the
-// config repo (or names no site, so may have), when a newer copy for this site is
-// published: the passkey that copy needs is the one iCloud Keychain syncs now.
-// A vault made on this device stays. Returns true when it was adopted.
+// Keep the published copy, so Face ID or Touch ID with the synced passkey opens it.
+// A device with nothing saved takes it. One whose vault also came from the config repo
+// takes another copy for this site once that copy opens and is at least as new: until
+// then the working copy stays. A vault made on this device stays. Returns true when it was taken or waits to be tried.
 export function adoptVault(published) {
   const v = clean(published);
   if (!v || !opensHere(v)) return false;
   const mine = localVault();
-  if (mine && (same(mine, v) || (mine.host && !localStorage.getItem(ADOPTED)))) return false;
-  localStorage.setItem(VAULT_KEY, JSON.stringify(v));
-  localStorage.setItem(ADOPTED, "1");
+  // Nothing here, or keys only another site can open: nothing that works is lost.
+  if (!mine || !opensHere(mine)) {
+    forgetVault();
+    localStorage.setItem(VAULT_KEY, JSON.stringify(v));
+    localStorage.setItem(ADOPTED, "1");
+    return true;
+  }
+  if (same(mine, v)) { localStorage.removeItem(NEXT); return false; }
+  if ((mine.host && !localStorage.getItem(ADOPTED)) || localStorage.getItem(SKIP) === v.ct) return false;
+  localStorage.setItem(NEXT, JSON.stringify(v));
   return true;
 }
 
@@ -152,14 +171,16 @@ async function prfFrom(credId, salt) {
   const out = got && got.getClientExtensionResults().prf;
   if (!out || !out.results || !out.results.first) {
     tellShell("prf-unsupported");
-    throw new Error("This browser or passkey can't do Touch ID unlock (no PRF support). Safari 18 or a recent Chrome with iCloud Keychain can.");
+    throw new Error("This browser can't unlock with Face ID or Touch ID (no PRF support). Safari 18 or a recent Chrome can.");
   }
   return out.results.first;
 }
 
-// Make a passkey and save secrets under it. Asks for Touch ID (twice if the browser
-// can't return the PRF secret while creating the passkey).
+// Make a passkey and save secrets under it. Asks for Face ID or Touch ID (twice if the
+// browser can't return the PRF secret while creating the passkey). Returns what
+// openVault does, so no further prompt is needed to save more.
 export async function createVault(secrets) {
+  if (sharedSite()) throw new Error("Keys aren't saved on a shared github.io address.");
   const salt = crypto.getRandomValues(new Uint8Array(32));
   const made = await navigator.credentials.create({
     publicKey: {
@@ -175,42 +196,94 @@ export async function createVault(secrets) {
   const ext = made.getClientExtensionResults().prf || {};
   if (ext.enabled === false) {
     tellShell("prf-unsupported");
-    throw new Error("This passkey can't do Touch ID unlock (no PRF support). Safari 18 or a recent Chrome with iCloud Keychain can.");
+    throw new Error("This passkey can't unlock with Face ID or Touch ID (no PRF support). Safari 18 or a recent Chrome can.");
   }
   const credId = new Uint8Array(made.rawId);
   const prf = ext.results && ext.results.first ? ext.results.first : await prfFrom(credId, salt);
+  forgetVault();
   await seal(credId, salt, prf, secrets);
-  localStorage.removeItem(ADOPTED);
+  return opened(credId, salt, prf, secrets);
 }
 
+const count = () => Number(localStorage.getItem(COUNT)) || 0;
+
+// The secrets go in with a count that only grows, inside the ciphertext, so an older
+// copy can't pass for a newer one.
 async function seal(credId, salt, prf, secrets) {
+  const n = Math.max(Date.now(), count() + 1);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await aesKey(prf, salt);
-  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(secrets)));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify({ ...secrets, _n: n })));
   const v = { v: 1, cred: b64(credId), salt: b64(salt), iv: b64(iv), ct: b64(ct) };
   if (HOST.test(here())) v.host = here();
   localStorage.setItem(VAULT_KEY, JSON.stringify(v));
+  localStorage.setItem(COUNT, String(n));
 }
 
-// Touch ID, then the saved secrets: { token, storageKey, githubToken }.
-export async function openVault() {
-  const v = localVault();
-  if (!v) throw new Error("Nothing is saved with Touch ID on this device.");
-  const salt = unb64(v.salt);
-  const prf = await prfFrom(unb64(v.cred), salt);
-  const key = await aesKey(prf, salt);
+async function unseal(v, prf) {
+  const key = await aesKey(prf, unb64(v.salt));
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(v.iv) }, key, unb64(v.ct));
-  let secrets = JSON.parse(dec.decode(pt));
-  // It opened, so its passkey works on this site: say so, for other devices.
-  if (!v.host && HOST.test(here())) localStorage.setItem(VAULT_KEY, JSON.stringify({ ...v, host: here() }));
-  // Each update builds on the last one, so saving the storage key later in the same
-  // page can't drop a GitHub token saved a moment earlier.
-  // Nothing is re-encrypted when nothing changed, so the copy in the config repo
-  // stays current across ordinary sign-ins.
+  const all = JSON.parse(dec.decode(pt));
+  if (!all || typeof all !== "object" || Array.isArray(all)) throw new Error("The saved keys are damaged.");
+  const { _n, ...secrets } = all;
+  return { secrets, n: Number.isSafeInteger(_n) ? _n : 0 };
+}
+
+// Each update builds on the last one, so saving the storage key later in the same
+// page can't drop a GitHub token saved a moment earlier.
+// Nothing is re-encrypted when nothing changed, so the copy in the config repo
+// stays current across ordinary sign-ins.
+function opened(credId, salt, prf, secrets) {
   const update = async (more) => {
     if (Object.keys(more).every((k) => secrets[k] === more[k])) return;
     secrets = { ...secrets, ...more };
-    await seal(unb64(v.cred), salt, prf, secrets);
+    await seal(credId, salt, prf, secrets);
   };
   return { secrets, update };
+}
+
+// A waiting newer copy, if it opens and is at least as new as this device's. Shares
+// the prompt with the current copy when both use the same passkey and salt.
+async function tryNext(v) {
+  const next = stored(NEXT);
+  localStorage.removeItem(NEXT);
+  if (!next || !opensHere(next)) return { prf: null };
+  const shared = next.cred === v.cred && next.salt === v.salt;
+  let prf = null;
+  try {
+    prf = await prfFrom(unb64(next.cred), unb64(next.salt));
+    const got = await unseal(next, prf);
+    if (got.n < count()) throw new Error("older");
+    localStorage.setItem(VAULT_KEY, JSON.stringify(next));
+    localStorage.setItem(ADOPTED, "1");
+    localStorage.setItem(COUNT, String(got.n));
+    return { v: next, prf, got };
+  } catch (err) {
+    // It didn't open, or is older: remember it, and open the working copy. A prompt
+    // for its own passkey that failed may mean that passkey isn't on this device.
+    if (prf || (!shared && err && err.name === "NotAllowedError")) {
+      localStorage.setItem(SKIP, next.ct);
+      return { prf: shared ? prf : null };
+    }
+    // Cancelled, or this browser can't do it now: try it again next time.
+    localStorage.setItem(NEXT, JSON.stringify(next));
+    throw err;
+  }
+}
+
+// Face ID or Touch ID, then the saved secrets: { token, storageKey, githubToken }.
+export async function openVault() {
+  let v = localVault();
+  if (!v) throw new Error("No keys are saved on this device.");
+  const tried = await tryNext(v);
+  let got = tried.got;
+  if (got) v = tried.v;
+  const prf = tried.prf || await prfFrom(unb64(v.cred), unb64(v.salt));
+  if (!got) {
+    got = await unseal(v, prf);
+    if (got.n > count()) localStorage.setItem(COUNT, String(got.n));
+  }
+  // It opened, so its passkey works on this site: say so, for other devices.
+  if (!v.host && HOST.test(here())) localStorage.setItem(VAULT_KEY, JSON.stringify({ ...v, host: here() }));
+  return opened(unb64(v.cred), unb64(v.salt), prf, got.secrets);
 }

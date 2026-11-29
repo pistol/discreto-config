@@ -25,7 +25,9 @@ networks:
       - inference.phala.com
   # Broker egress (Tinfoil allows one egress network per container): Gmail over IMAP
   # (read only), the Gmail API for approved cleanup, and Tinfoil's admin API, used
-  # only to stop this instance after an hour without use.
+  # only to stop this instance after an hour without use (listed only with --idle).
+  # The Google hosts stay listed without --google: /google/connect needs them to get the
+  # refresh token that becomes the GOOGLE_OAUTH secret, before that secret exists.
   mail:
     egress: allowlist
     allow:
@@ -36,7 +38,7 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:8960590ef3b2077e9f41f75dcb29443a668aca20a1a1681fecc36c989e00bac7"
+    image: "ghcr.io/pistol/discreto@sha256:32ba718901b9463ea202ce8f48ec4e497d37d39b95cf8881e9a8fca6735c6998"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
     networks: [internal, mail]
     env:
@@ -47,7 +49,7 @@ containers:
       - PERSIST_DIR: "/persist"
       - PERSIST_VOLUME: "workspace"
       - TRIAGE_INTERVAL_S: "1800"
-      - ALLOWED_ORIGINS: "https://discreto.valentin.pistol.net,https://pistol.github.io"
+      - ALLOWED_ORIGINS: "https://discreto.valentin.pistol.net"
       # Enables /mcp and OAuth for the Claude custom connector. Must be this enclave's own URL.
       - PUBLIC_URL: "https://app.discreto.containers.tinfoil.dev"
       # Stop after this many minutes without use; 0 turns it off. Needs TINFOIL_STOP_KEY.
@@ -68,7 +70,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:8960590ef3b2077e9f41f75dcb29443a668aca20a1a1681fecc36c989e00bac7"
+    image: "ghcr.io/pistol/discreto@sha256:32ba718901b9463ea202ce8f48ec4e497d37d39b95cf8881e9a8fca6735c6998"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001"]
     networks: [internal, inference]
     env:
@@ -107,8 +109,7 @@ shim:
     # Gmail cleanup: Google sign-in page and its callback
     - /google/*
   origins:
+    # the custom domain if one is set (web_domain), otherwise <owner>.github.io; never both
     - "https://discreto.valentin.pistol.net"
-    # the GitHub Pages address, which redirects to the custom one once its DNS works
-    - "https://pistol.github.io"
     # the OAuth sign-in page posts back to the enclave itself
     - "https://app.discreto.containers.tinfoil.dev"
