@@ -9,7 +9,15 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=31">
+  <link rel="stylesheet" href="styles.css?v=32">
+  <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
+  <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
+  <link rel="modulepreload" href="config.js?v=4">
+  <link rel="modulepreload" href="markdown.js?v=3">
+  <link rel="modulepreload" href="passkey.js?v=8">
+  <link rel="modulepreload" href="shell.js?v=1">
+  <link rel="modulepreload" href="model-stats.js?v=1">
+  <link rel="modulepreload" href="session.js?v=2">
 </head>
 <body>
   <header id="topbar">
@@ -119,7 +127,7 @@
       <div id="thinking" class="thinking" hidden><span class="spinner"></span> <span id="thinking-text">Thinking...</span></div>
       <div class="composer-wrap">
         <form id="chat-form" class="composer">
-          <textarea id="chat-input" rows="1" placeholder="Ask anything privately..." required></textarea>
+          <textarea id="chat-input" rows="1" placeholder="Ask anything privately..." enterkeyhint="enter"></textarea>
           <div class="composer-bar">
             <button type="button" id="chat-new" class="icon-btn" title="New chat" aria-label="New chat"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
             <div class="chats-pick">
@@ -174,6 +182,7 @@
       <div id="log-history"></div>
       <div id="log-runs"></div>
       <div id="log-usage"></div>
+      <div id="log-speed"></div>
       <div class="log-head"><strong>Activity</strong> <label class="meta"><input type="checkbox" id="log-all"> Show every entry</label></div>
       <ul id="log"></ul>
     </div>
@@ -188,6 +197,6 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=72"></script>
+  <script type="module" src="app.js?v=73"></script>
 </body>
 </html>

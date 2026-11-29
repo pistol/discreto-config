@@ -154,7 +154,8 @@ button.small { padding: 3px 10px; font-size: 13px; min-height: 44px; }
 .plan-list { margin: 0; padding-left: 1.2rem; }
 ul.plan-list { list-style: none; padding-left: 0; }
 .plan-item { padding: 3px 0; line-height: 1.35; }
-.plan-item label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.plan-item label, .plan-item .plan-row { display: flex; gap: 8px; align-items: flex-start; }
+.plan-item label { cursor: pointer; }
 .plan-item input { margin-top: 3px; flex: none; }
 .plan-item.done span { text-decoration: line-through; opacity: 0.6; }
 .plan-done summary { cursor: pointer; font-size: 0.85rem; opacity: 0.7; margin-top: 4px; }
@@ -397,7 +398,7 @@ ul.vd-points li { margin: 6px 0; line-height: 1.45; }
 .plan-steps { margin: 4px 0 6px 26px; font-size: 14px; }
 .plan-steps > summary { cursor: pointer; color: var(--accent, inherit); font-weight: 600; }
 ul.plan-cards { list-style: none; margin: 4px 0 0; padding: 0; }
-.plan-item label input:disabled { opacity: .8; }
+.plan-item .plan-row input:disabled { opacity: .8; }
 
 /* Saved conversations: the menu next to New chat, the title bar over a conversation, and the
    Ask about this button on decision cards. */
@@ -516,7 +517,12 @@ details.more summary { cursor: pointer; font-size: 14px; color: var(--muted, inh
 }
 /* Toasts: one live region at the top of the content. */
 #toasts:empty { display: none; }
-#toasts .toast { margin: 0 0 8px; }
+/* Floats over the page, so a toast is seen wherever the page is scrolled, and moves nothing. */
+#toasts { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 60px);
+  z-index: 60; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+#toasts .toast { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--raised);
+  color: var(--fg); border: 1px solid var(--line); box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+.msg { scroll-margin-top: 64px; }
 /* Menus show where focus is when moved with the keyboard. */
 .m-row:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
 
@@ -546,3 +552,17 @@ ol.plan-list > .plan-item { margin-left: 0; }
 .icon-btn.msg-act { width: 32px; height: 32px; border-radius: 8px; color: var(--muted); }
 .icon-btn.msg-act .ico { width: 16px; height: 16px; }
 .icon-btn.msg-act.copied { color: var(--ok); }
+#log-speed details.speed { margin: 8px 0 12px; }
+#log-speed details.speed > summary { cursor: pointer; font-weight: 600; }
+#log-speed table.usage { margin: 4px 0 8px; }
+#log-speed tr.bad td { color: var(--bad); }
+.speed-errors { margin: 4px 0 8px; padding-left: 18px; font-size: 13px; }
+/* Touch: Copy and Retry apart, and every tap target at least 44px. */
+.msg-acts { gap: 8px; }
+@media (pointer: coarse) {
+  .icon-btn.msg-act { width: 44px; height: 44px; }
+  button.link, .plan-acts button.link, .step-more, .steps-head, .dec-ask, .model-trigger, .chip-btn,
+  details > summary { min-height: 44px; }
+  button.link, .plan-acts button.link, .step-more, .dec-ask, .chip-btn { display: inline-flex; align-items: center; }
+  .phone-top button { width: 44px; height: 44px; }
+}

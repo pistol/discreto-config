@@ -15,7 +15,7 @@ import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.70";
+const PAGE_VERSION = "0.0.71";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -75,6 +75,12 @@ function when(ts) {
 }
 
 const RESTARTING = "Discreto is restarting. Try again in a minute; this page reconnects by itself.";
+// The request was cut off (no signal, a restart): it may still have reached Discreto.
+function cutOff() {
+  const err = new Error(RESTARTING);
+  err.cutOff = true;
+  return err;
+}
 
 // The session: its id and a key made from its secret, in this page's memory only.
 let session = null;
@@ -132,7 +138,7 @@ function endSession() {
   if (s && client) signedFetch(s, "/api/session/end", "POST", null).catch(() => {});
 }
 
-async function api(path, { method = "GET", body } = {}) {
+async function apiCall(path, { method = "GET", body, quiet = false } = {}) {
   // Reads go inside an encrypted POST; the reply is the read's own status and body.
   if (method === "GET") ({ path, method, body } = readRequest(path));
   const bytes = body ? enc.encode(JSON.stringify(body)) : null;
@@ -154,8 +160,8 @@ async function api(path, { method = "GET", body } = {}) {
     }
     if (err.status === 404) throw new Error("Discreto's server is older than this page. Start it again to update it.");
     if (err.status && ![502, 503, 504].includes(err.status)) throw err;
-    watchRestart();
-    throw new Error(RESTARTING);
+    if (!quiet) watchRestart();
+    throw cutOff();
   }
   if (res.status === 401) {
     // The broker turns away a signature whose time is off; that's the clock, not the token.
@@ -164,18 +170,84 @@ async function api(path, { method = "GET", body } = {}) {
     throw new Error("Your token was not accepted.");
   }
   if ([502, 503, 504].includes(res.status)) {
-    watchRestart();
-    throw new Error(RESTARTING);
+    if (!quiet) watchRestart();
+    // Discreto's own refusal (stopping, pausing for an update) has a detail: the request
+    // never ran, so it isn't a cut-off one to follow.
+    let said = null;
+    try { said = (await res.clone().json()).detail; } catch {}
+    if (typeof said === "string" && said) {
+      const err = new Error(`${said} (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    throw cutOff();
   }
   if (!res.ok) {
-    detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch {}
+    // A detail is a line, or { message, chat_id } when a chat turn failed after saving.
+    let info = null;
+    try { info = (await res.json()).detail; } catch {}
+    detail = (info && typeof info === "object" ? info.message : info) || res.statusText;
     const err = new Error(detail ? `${detail} (${res.status})` : `Request failed (${res.status})`);
     err.status = res.status;
+    if (info && typeof info === "object" && typeof info.chat_id === "string") err.chatId = info.chat_id;
     throw err;
   }
   return res.json();
 }
+
+// Speed and error telemetry. It goes only to Discreto itself, in its enclave, and shows
+// in the Log under Speed. Paths only: no query strings, no message text, nothing of the mail.
+const tele = { calls: [], errors: [], load: null, timer: null };
+
+async function api(path, opts = {}) {
+  const t0 = performance.now();
+  let status = 200;
+  try {
+    return await apiCall(path, opts);
+  } catch (err) {
+    status = err.status || 0;
+    throw err;
+  } finally {
+    teleCall(path, t0, status);
+  }
+}
+
+function teleCall(path, t0, status) {
+  if (tele.calls.length >= 300) return;
+  tele.calls.push([path.split("?")[0], Math.round(performance.now() - t0), status]);
+  teleSoon();
+}
+
+function teleError(message, where) {
+  if (tele.errors.length >= 20) return;
+  tele.errors.push({ message: String(message || "").slice(0, 300), where: String(where || "").slice(0, 120) });
+  teleSoon();
+}
+
+function teleSoon() {
+  if (!tele.timer) tele.timer = setTimeout(teleFlush, 60000);
+}
+
+function teleFlush() {
+  clearTimeout(tele.timer);
+  tele.timer = null;
+  if (!session || (!tele.calls.length && !tele.errors.length && !tele.load)) return;
+  const body = { calls: tele.calls.splice(0), errors: tele.errors.splice(0) };
+  if (tele.load) { body.load = tele.load; tele.load = null; }
+  apiCall("/api/telemetry", { method: "POST", body, quiet: true }).catch(() => {}); // a flush cut off by a lock is no restart
+}
+
+function teleLoad(firstData) {
+  const nav = performance.getEntriesByType?.("navigation")?.[0];
+  if (!nav) return;
+  tele.load = { ttfb: nav.responseStart, dom: nav.domContentLoadedEventEnd, load: nav.loadEventEnd || performance.now(),
+    first_data: firstData, transfer_kb: (nav.transferSize || 0) / 1024 };
+  teleSoon();
+}
+
+window.addEventListener("error", (e) => teleError(e.message, `${(e.filename || "").split("/").pop()}:${e.lineno || 0}`));
+window.addEventListener("unhandledrejection", (e) => teleError(e.reason?.message || e.reason, "promise"));
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") teleFlush(); });
 
 // While Discreto restarts (an update, or a crash), show one banner and reconnect when it's back.
 // Still down after two minutes means it stopped (an idle stop): offer Start instead.
@@ -183,8 +255,11 @@ let restartWatch = null;
 function watchRestart() {
   if (restartWatch) return;
   $("restart-banner").hidden = false;
-  const t0 = Date.now();
+  // Down for two minutes while online, by two checks at least that far apart, means it
+  // stopped. Offline (the shuttle, a locked phone) never counts: the clock restarts.
+  let t0 = Date.now();
   restartWatch = setInterval(async () => {
+    if (!navigator.onLine) { t0 = Date.now(); return; }
     const up = await isUp();
     if (!restartWatch || (!up && Date.now() - t0 < 120000)) return;
     clearInterval(restartWatch);
@@ -268,6 +343,7 @@ async function start() {
   try {
     // Opens the session first, then checks it works.
     await api("/api/cards");
+    if (!tele.loaded) { tele.loaded = true; teleLoad(performance.now()); }
   } catch (err) {
     // The sign-in box may be hidden (a saved token): show it, without asking for Face ID again.
     if ($("login").hidden && $("stopped").hidden) showLogin(false);
@@ -377,9 +453,10 @@ async function refreshBadges() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function isUp() {
+async function isUp(timeoutMs = 0) {
   try {
-    const r = await fetch(`${ENCLAVE_URL}/healthz`, { cache: "no-store" });
+    const signal = timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
+    const r = await fetch(`${ENCLAVE_URL}/healthz`, { cache: "no-store", signal });
     return r.ok;
   } catch {
     return false;
@@ -396,6 +473,7 @@ function showStopped() {
 }
 
 // Discreto stopped while this page was open: the same Start page as on a fresh visit.
+let stoppedPoll = null;
 function showStoppedPage() {
   $("app").hidden = true;
   $("login").hidden = true;
@@ -405,12 +483,26 @@ function showStoppedPage() {
   $("stopped-msg").textContent = "Discreto stopped. Starting it takes about a minute.";
   showStopped();
   syncApp();
+  // It may only have looked stopped (no signal): come back by itself once it answers.
+  clearInterval(stoppedPoll);
+  stoppedPoll = setInterval(recheckStopped, 15000);
 }
+async function recheckStopped() {
+  // Not while Start runs: that flow signs in by itself once Discreto is up.
+  if ($("stopped").hidden || !navigator.onLine || $("start-btn").disabled) return;
+  if (!(await isUp()) || $("stopped").hidden || $("start-btn").disabled) return;
+  clearInterval(stoppedPoll);
+  stoppedPoll = null;
+  location.reload();
+}
+window.addEventListener("online", recheckStopped);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") recheckStopped(); });
 
 $("start-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const msg = $("stopped-msg");
   const btn = $("start-btn");
+  if (btn.disabled) return; // a second tap while the first one runs
   let gh = ghSaved() || githubMem || $("gh-token").value.trim();
   // One Touch ID here opens every key: the GitHub token to start Discreto, then the
   // access token and storage key to sign in and unlock once it's up.
@@ -430,6 +522,9 @@ $("start-form").addEventListener("submit", async (e) => {
   }
   if (!gh) { msg.textContent = "Enter a GitHub token first."; return; }
   btn.disabled = true;
+  // Already running (it only looked stopped): carry on, with no new start. After Face ID,
+  // so the check never uses up the tap Face ID needs.
+  if (await isUp(2000)) { location.reload(); return; }
   msg.textContent = "Asking GitHub to start Discreto...";
   let res;
   try {
@@ -817,6 +912,7 @@ $("passkey-save").addEventListener("click", async () => {
 // whenever the copy there isn't the one in this browser. Nothing for you to do.
 const VAULT_WORKFLOW = "save-vault.yml";
 const VAULT_SAVED = "discreto.vaultSaveAsked";
+let bootVault; // the published keys read at boot, so saving right after doesn't fetch them again
 async function saveVault() {
   const file = vaultFile();
   const gh = githubMem || ghSaved();
@@ -827,7 +923,9 @@ async function saveVault() {
   let asked = {};
   try { asked = JSON.parse(localStorage.getItem(VAULT_SAVED)) || {}; } catch {}
   if (asked.ct === ct && Date.now() - asked.at < 600000) return;
-  if (publishedIsCurrent(await publishedVault(CONFIG_REPO))) return;
+  const published = bootVault !== undefined ? bootVault : await publishedVault(CONFIG_REPO);
+  bootVault = undefined;
+  if (publishedIsCurrent(published)) return;
   try {
     const res = await fetch(`https://api.github.com/repos/${START_REPO}/actions/workflows/${VAULT_WORKFLOW}/dispatches`, {
       method: "POST",
@@ -927,9 +1025,12 @@ const tabFromHash = () => { const h = location.hash.slice(1); return TABS.includ
 
 // The open tab lives in the address (#approvals), so a reload or a shared link opens the same tab.
 function showTab(name) {
+  // Every tab shares the page's scroll: a newly opened tab starts at its top (Chat at its end).
+  const changed = $(`tab-${name}`).hidden;
   if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "chat" ? location.pathname + location.search : `#${name}`);
   document.querySelectorAll("nav button[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== `tab-${name}`; });
+  if (changed) { if (name === "chat") scrollToEnd(); else window.scrollTo(0, 0); }
   clearError(name);
   if (loaders[name]) loaders[name]().then(() => markSeen(name)).catch((err) => showError(name, err));
   syncApp();
@@ -953,6 +1054,13 @@ function clearError(name) {
 function showError(name, err) {
   clearError(name);
   $(`tab-${name}`).prepend(el("p", err.message, "tab-error"));
+  // The line sits at the tab's top, often off screen: say it where it's seen too.
+  if (!$(`tab-${name}`).hidden && window.scrollY > 80) showToast(err.message);
+}
+
+// The newest message sits above the chat box and the tab bar at the page's very end.
+function scrollToEnd() {
+  window.scrollTo({ top: document.documentElement.scrollHeight });
 }
 
 document.querySelectorAll("nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -968,12 +1076,17 @@ let chatId = null;     // the open conversation, once its first message is sent
 let chatAbout = null;  // a decision a new conversation will be about: { id, text }
 let chatTitle = "";
 let chatList = [];
+// A turn sent but not yet answered, { turn, prompt }: after a reload (the iPhone app reloads
+// on unlock) or a cut-off request, the page follows it rather than losing the reply.
+let pendingTurn = null;
 try {
   const kept = JSON.parse(sessionStorage.getItem(CHAT_KEY)) || {};
   chatId = typeof kept.chatId === "string" ? kept.chatId : null;
+  const t = kept.turn;
+  if (t && typeof t.turn === "string" && typeof t.prompt === "string") pendingTurn = { turn: t.turn, prompt: t.prompt };
 } catch {}
 const saveChat = () => {
-  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ chatId })); } catch {}
+  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ chatId, turn: pendingTurn })); } catch {}
 };
 saveChat(); // drops the messages older versions kept here
 
@@ -1236,6 +1349,8 @@ function renderModelMenu() {
 }
 
 function openModelMenu() {
+  // The list failed to load (Discreto was still starting): try again now.
+  if (!offer) loadModels().then(() => { if (!$("model-menu").hidden) renderModelMenu(); });
   renderModelMenu();
   const menu = $("model-menu");
   menu.hidden = false;
@@ -1365,7 +1480,7 @@ async function copyChat() {
   showToast((await copyText(text)) ? "Copied the conversation." : "Couldn't copy here.");
 }
 
-function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "" } = {}) {
+function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true } = {}) {
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
   div.copyText = text;
   if (who === "assistant" && trace?.length) {
@@ -1389,18 +1504,26 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
   });
   acts.append(copy);
   // Retry asks the same question again, in this conversation, with the model picked now.
-  if (who === "assistant" && prompt) {
-    acts.append(msgAction("Retry", RETRY_ICON, () => {
+  // It runs the agent again, so it shows on a failed reply and on the latest reply only,
+  // never on a note such as "You chose ...".
+  const failed = cls.includes("error");
+  if (who === "assistant" && prompt && !cls.includes("note")) {
+    if (!failed) $("messages").querySelectorAll(".msg-act.retry:not(.keep)").forEach((b) => b.remove());
+    const retry = msgAction("Retry", RETRY_ICON, () => {
       if ($("chat-send").disabled) { showToast("Wait for the reply in progress."); return; }
       sendChat(prompt);
-    }));
+    });
+    retry.classList.add("retry");
+    if (failed) retry.classList.add("keep");
+    acts.append(retry);
   }
   foot.append(acts, el("span", since(ts)));
   const line = usageLine(usage);
   if (line) foot.append(el("span", ` · ${line}`, "usage"));
   div.append(foot);
   $("messages").append(div);
-  div.scrollIntoView({ block: "end" });
+  // A reply shows from its start, under the floating buttons; anything else, the page's end.
+  if (scroll) { if (who === "assistant") div.scrollIntoView({ block: "start" }); else scrollToEnd(); }
   syncEmpty();
 }
 
@@ -1492,7 +1615,9 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
     tick();
     add(trace);
   } else finish(trace, ms);
-  return { node, add, finish };
+  // Ends the live timer when the block goes away without finishing (a cut-off turn).
+  const stop = () => node.classList.remove("live");
+  return { node, add, finish, stop };
 }
 
 // The context meter beside Send: how much of the model's context window the last reply used.
@@ -1587,25 +1712,47 @@ function newTurnId() {
 }
 
 // While a turn runs, ask for its steps every second and add the new ones to the live block.
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const pageVisible = () => document.visibilityState === "visible";
+const nearEnd = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 200;
+
+// The steps of a running turn, fetching only the new ones: the trace can be large.
+async function liveSteps(turn, have) {
+  const live = await api(`/api/chat/live?turn=${encodeURIComponent(turn)}&after=${have.length}`);
+  const list = "count" in live ? have.concat(live.trace || []) : live.trace || [];
+  return { live, list };
+}
+
+// Shows a running turn's steps as they happen. Waits while the page is hidden, so a phone
+// in a pocket doesn't fetch every second.
 function followTurn(turn, steps) {
   let stop = false;
-  let lastAt = 0;
-  (async function poll() {
+  let have = [];
+  const gen = chatGen;
+  (async () => {
     while (!stop) {
-      await new Promise((r) => setTimeout(r, 1000));
-      if (stop) break;
+      await pause(1000);
+      if (stop || gen !== chatGen) break;
+      if (!pageVisible()) continue;
       try {
-        const live = await api(`/api/chat/live?turn=${encodeURIComponent(turn)}`);
+        const { list } = await liveSteps(turn, have);
         if (stop) break;
-        if (live.trace?.length > lastAt) {
-          lastAt = live.trace.length;
-          steps.add(live.trace);
-          steps.node.scrollIntoView({ block: "end" });
+        if (list.length > have.length) {
+          have = list;
+          const follow = nearEnd();
+          steps.add(have);
+          if (follow) scrollToEnd();
         }
       } catch { break; } // an older Discreto without live steps: the block just keeps its timer
     }
   })();
-  return () => { stop = true; };
+  return () => { stop = true; steps.stop(); };
+}
+// Forgets the turn this page follows, if it is still that one.
+function dropTurn(turn) {
+  if (pendingTurn?.turn !== turn) return;
+  pendingTurn = null;
+  saveChat();
 }
 
 async function sendChat(message) {
@@ -1614,22 +1761,26 @@ async function sendChat(message) {
   const { model, effort } = currentPick();
   const gen = chatGen;
   const turn = newTurnId();
+  pendingTurn = { turn, prompt: message };
+  saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
   pendingMsg.append(steps.node);
   $("messages").append(pendingMsg);
-  pendingMsg.scrollIntoView({ block: "end" });
+  scrollToEnd();
   const unfollow = followTurn(turn, steps);
+  let resumed = false;
   try {
     const out = await api("/api/chat", { method: "POST",
       body: { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn } });
     unfollow();
     pendingMsg.remove();
-    if (gen !== chatGen) return; // switched to another conversation while this one was answering
+    if (gen !== chatGen) { dropTurn(turn); return; } // switched to another conversation meanwhile
     chatId = out.chat_id;
     rememberPick(chatId); // a model picked before the first message belongs to this chat
     chatTitle = out.title || chatTitle;
     chatAbout = null;
+    pendingTurn = null;
     saveChat();
     showChatHead();
     const n = (out.pending_approvals || []).length;
@@ -1642,12 +1793,21 @@ async function sendChat(message) {
   } catch (err) {
     unfollow();
     pendingMsg.remove();
-    if (gen === chatGen) addMessage("assistant", err.message, { cls: "error", prompt: message });
+    if (gen !== chatGen) { dropTurn(turn); return; }
+    // Cut off (no signal, the app switched away, a restart): Discreto may still be answering,
+    // or have answered. Follow the turn and show the reply, rather than asking to run it twice.
+    if (err.cutOff) { resumed = true; resumeTurn(chatId, turn, message); return; }
+    if (err.chatId && !chatId) { chatId = err.chatId; rememberPick(chatId); showChatHead(); }
+    pendingTurn = null;
+    saveChat();
+    if (err.status === 409 && /paused/.test(err.message)) {
+      paintPause(true);
+      addMessage("assistant", "Agents are paused. Tap the play button at the top to resume them, then Retry.", { cls: "error", prompt: message });
+    } else addMessage("assistant", err.message, { cls: "error", prompt: message });
   } finally {
-    if (gen === chatGen) setThinking(false);
+    if (gen === chatGen && !resumed) setThinking(false);
   }
 }
-
 // Saved conversations
 
 function showChatHead() {
@@ -1674,6 +1834,7 @@ function clearChat() {
 
 function startChat(about = null) {
   chatId = null;
+  pendingTurn = null; // a turn left behind in another conversation isn't this one's
   usePick({});
   chatAbout = about;
   currentAbout = about?.id || null;
@@ -1689,20 +1850,29 @@ function startChat(about = null) {
   $("chat-input").focus();
 }
 
+let openSeq = 0; // the latest open wins, so two quick taps never leave the first one on screen
 async function openChat(id) {
   closeChatsMenu();
+  const my = ++openSeq;
   let chat;
   try { chat = await api(`/api/chats/${encodeURIComponent(id)}`); } catch (err) {
+    if (my !== openSeq) return false;
     // Gone for good: start fresh. Anything else (locked storage, a restart): try again on the next visit.
-    if (id === chatId && /\(404\)/.test(err.message)) { chatId = null; saveChat(); }
-    if (id === chatId) chatRestored = false;
-    return loadDecisions();
+    const current = id === chatId, gone = /\(404\)/.test(err.message);
+    if (current && gone) { chatId = null; pendingTurn = null; saveChat(); }
+    else if (current) chatRestored = false;
+    // The open conversation deleted on another device just starts fresh, with no message.
+    if (!err.cutOff && !err.signedOut && !(current && gone)) showToast(`Couldn't open the conversation: ${err.message}`);
+    loadDecisions();
+    return false;
   }
+  if (my !== openSeq) return false;
   chatId = chat.id;
   usePick(pickFor(chat.id));
   chatAbout = null;
   currentAbout = chat.about || null;
   chatTitle = chat.title;
+  if (!chat.running_turn) pendingTurn = null;
   saveChat();
   clearChat();
   let asked = "";
@@ -1711,41 +1881,69 @@ async function openChat(id) {
     if (m.who === "assistant") noteSpeed(m.usage, `${chat.id}:${m.ts}`);
     if (m.who === "user") asked = m.text;
     addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
-      trace: m.trace || null, prompt: m.who === "assistant" ? asked : "" });
+      trace: m.trace || null, prompt: m.who === "assistant" ? asked : "", scroll: false });
     if (m.who === "assistant" && m.usage) setContext(m.usage);
   }
+  scrollToEnd(); // once, not per message: each scroll forces a layout
   $("chat-input").placeholder = currentAbout ? "Ask about this, or ask for a change" : "Ask anything privately...";
   showChatHead();
   loadDecisions();
-  if (chat.running_turn) resumeTurn(chat.id, chat.running_turn);
+  if (chat.running_turn) resumeTurn(chat.id, chat.running_turn, asked);
+  return true;
 }
-
 // A reply still being written when the conversation was reopened: show its steps live,
 // then reload the conversation once it's done, so the reply appears without a refresh.
-function resumeTurn(id, turn) {
+function resumeTurn(id, turn, prompt = "") {
   const gen = chatGen;
+  pendingTurn = { turn, prompt };
+  saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
   pendingMsg.append(steps.node);
   $("messages").append(pendingMsg);
-  pendingMsg.scrollIntoView({ block: "end" });
+  scrollToEnd();
   setThinking(true);
-  let lastAt = 0;
   (async () => {
-    for (let i = 0; i < 400 && gen === chatGen; i++) {
-      await new Promise((r) => setTimeout(r, 1500));
-      if (gen !== chatGen) return;
-      let live;
-      try { live = await api(`/api/chat/live?turn=${encodeURIComponent(turn)}`); } catch { break; }
-      if (live.trace?.length > lastAt) { lastAt = live.trace.length; steps.add(live.trace); }
+    let have = [], live = null, misses = 0;
+    // Up to about 15 minutes of looking. Offline or hidden, it waits without counting;
+    // cut off, it tries again.
+    for (let i = 0; i < 600; i++) {
+      await pause(1500);
+      if (gen !== chatGen) return steps.stop();
+      if (!pageVisible() || !navigator.onLine) { i--; continue; }
+      try {
+        const r = await liveSteps(turn, have);
+        live = r.live;
+        misses = 0;
+        if (r.list.length > have.length) { have = r.list; steps.add(have); }
+      } catch (err) {
+        // Stopped for good (the stopped page), or a real error: stop following.
+        if (!err.cutOff || ++misses > 120 || $("app").hidden) break;
+        continue;
+      }
       if (!live.running) break;
     }
-    if (gen !== chatGen) return;
+    steps.stop();
+    if (gen !== chatGen) { dropTurn(turn); return; }
     setThinking(false);
-    openChat(id);
+    pendingMsg.remove();
+    // A newer Discreto says which conversation the turn was in, and null when it never had it.
+    const target = live?.chat || id;
+    const lost = live && !live.running && "chat" in live && !live.chat;
+    if (target) {
+      if (!chatId) { chatId = target; rememberPick(chatId); saveChat(); }
+      const opened = await openChat(target);
+      if (!opened) {
+        // Couldn't reload it (no signal again): keep the turn, so the next visit tries again.
+        if (gen === chatGen) addMessage("assistant", "Couldn't load the reply yet. Reopen this conversation in a moment.", { cls: "error" });
+        return;
+      }
+    }
+    dropTurn(turn);
+    if (lost) addMessage("assistant", "No reply came back for that message. Tap Retry to send it again.", { cls: "error", prompt });
+    else if (!target) addMessage("assistant", "Couldn't get the reply yet. It will be in your conversations once Discreto finishes.", { cls: "error" });
   })();
 }
-
 function closeChatsMenu() {
   $("chats-menu").hidden = true;
   $("chat-list").setAttribute("aria-expanded", "false");
@@ -1804,10 +2002,14 @@ function renderChatsMenu() {
 async function askDelete(c, del) {
   if (!del.classList.contains("armed")) {
     del.classList.add("armed");
+    del.dataset.armedAt = String(Date.now());
     del.replaceChildren(el("span", "Delete"));
     setTimeout(() => { if (del.isConnected) renderChatsMenu(); }, 4000);
     return;
   }
+  // A fast double tap is one tap, not a confirmation: deleting can't be undone.
+  if (Date.now() - Number(del.dataset.armedAt || 0) < 800 || del.disabled) return;
+  del.disabled = true;
   try { await api(`/api/chats/${encodeURIComponent(c.id)}`, { method: "DELETE" }); } catch (err) {
     showToast(`Not deleted: ${err.message}`);
     renderChatsMenu();
@@ -1888,7 +2090,7 @@ function decisionCard(it, { asking = false } = {}) {
     const b = o.steps?.length
       ? armTwoTaps(button(o.label, () => {}, "dec-btn"), "Tap again to confirm", () => choose(it, n, card))
       : button(o.label, () => choose(it, n, card), "dec-btn");
-    if (o.unavailable) { b.disabled = true; b.title = "This option's steps are gone. Ask Discreto to propose it again."; }
+    if (o.unavailable) { b.disabled = true; b.dataset.unavailable = "1"; b.title = "This option's steps are gone. Ask Discreto to propose it again."; }
     row.append(b);
     const what = el("div", null, "dec-what");
     if (o.detail) what.append(el("div", o.detail));
@@ -1912,8 +2114,12 @@ async function choose(it, n, card) {
     const out = await api(`/api/plan/${encodeURIComponent(it.id)}/choose`, { method: "POST", body: pickBody(it, n) });
     const words = (out.results || []).map((r) => r.result?.error ? `Failed: ${r.result.error}` : resultWords(r.tool, r.result)).filter(Boolean);
     const msg = `You chose **${out.chosen}** for "${it.text}".${words.length ? " " + words.join(" ") : ""}${out.status === "failed" ? " A step failed, so the rest didn't run." : ""}`;
-    addMessage("assistant", msg, { cls: out.status === "failed" ? "error" : "note" });
-    if (chatId) api(`/api/chats/${encodeURIComponent(chatId)}/note`, { method: "POST", body: { text: msg } }).catch(() => {});
+    // In a conversation the result is saved with it; on the home screen it shows as a toast,
+    // since a note there would turn the screen into a conversation that isn't saved.
+    if (chatId) {
+      addMessage("assistant", msg, { cls: out.status === "failed" ? "error" : "note" });
+      api(`/api/chats/${encodeURIComponent(chatId)}/note`, { method: "POST", body: { text: msg } }).catch(() => {});
+    } else showToast(msg.replaceAll("**", ""));
     refreshBadges();
   } catch (err) {
     // The decision changed after it was shown: show it as it is now, and run nothing.
@@ -1926,7 +2132,7 @@ async function choose(it, n, card) {
     }
     status.textContent = err.message;
     status.classList.add("bad");
-    card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    card.querySelectorAll("button").forEach((b) => { b.disabled = b.dataset.unavailable === "1"; });
     return;
   }
   loadDecisions();
@@ -1955,15 +2161,18 @@ greet();
 syncEmpty();
 let chatRestored = false;
 loaders.chat = () => {
-  // Reopen the conversation this tab had open, once Discreto is reachable.
+  // Reopen the conversation this tab had open, once Discreto is reachable. A first message
+  // sent just before a reload has no conversation yet: follow its turn instead.
   if (!chatRestored && chatId) { chatRestored = true; return openChat(chatId); }
+  if (!chatRestored && pendingTurn) { chatRestored = true; resumeTurn(null, pendingTurn.turn, pendingTurn.prompt); return loadDecisions(); }
   chatRestored = true;
   return loadDecisions();
 };
 
 $("chat-input").addEventListener("input", autoGrow);
 $("chat-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+  // On a phone, Return is a new line (there is no Shift) and the Send button sends.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) {
     e.preventDefault();
     $("chat-form").requestSubmit();
   }
@@ -1989,7 +2198,7 @@ async function loadCards() {
       for (const b of actions.querySelectorAll("button")) b.disabled = true;
       ev.target.textContent = label;
       try { await api(`/api/cards/${c.id}`, { method: "POST", body: { status } }); } catch (err) { showError("cards", err); }
-      loadCards();
+      loadCards().catch((err) => showError("cards", err));
       refreshBadges();
     };
     const handled = button("Handled", set("done", "Marked handled"), "primary");
@@ -2013,7 +2222,8 @@ $("triage").addEventListener("click", async () => {
     b.textContent = `Checked ${out.scanned}, ${out.created} new`;
     await loadCards();
   } catch (err) {
-    showError("cards", err);
+    if (err.status === 409 && /paused/.test(err.message)) { paintPause(true); showError("cards", new Error("Agents are paused. Tap the play button at the top to resume them.")); }
+    else showError("cards", err);
     b.textContent = "Check mail now";
   } finally {
     setTimeout(() => { b.disabled = false; b.textContent = "Check mail now"; }, 3000);
@@ -2221,7 +2431,9 @@ function planState(it, waiting) {
 
 function planRow(it, pendingById) {
   const li = el("li", null, it.status === "done" ? "plan-item done" : "plan-item");
-  const label = el("label");
+  // Only the box toggles done: a tap on the words while reading must not. A decision has no
+  // box at all, since it closes by choosing an option, and done would release every option's steps.
+  const row = el("div", null, "plan-row");
   const box = document.createElement("input");
   box.type = "checkbox";
   box.checked = it.status === "done";
@@ -2231,12 +2443,13 @@ function planRow(it, pendingById) {
     box.disabled = true;
     try {
       await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "POST", body: { done: box.checked } });
-      await loadApprovals();
-    } catch (err) { box.checked = !box.checked; box.disabled = false; showToast(err.message); }
+    } catch (err) { box.checked = !box.checked; box.disabled = false; showToast(err.message); return; }
+    reloadApprovals();
   });
   const text = el("span", it.text, "plan-text");
-  label.append(box, text);
-  li.append(label);
+  if (!(it.options?.length && it.status !== "done")) row.append(box);
+  row.append(text);
+  li.append(row);
   const st = it.steps;
   const waiting = (st?.waiting || []).map((a) => pendingById.get(a)).filter(Boolean);
   const open = it.status !== "done";
@@ -2268,7 +2481,7 @@ function planRow(it, pendingById) {
   if (it.chosen) li.append(el("div", `You chose: ${it.chosen.label}${it.chosen.note ? ` (${it.chosen.note})` : ""}`, "meta"));
   if (!open) return li;
   const acts = el("div", null, "plan-acts");
-  if (it.options?.length) acts.append(button("Decide in Chat", () => showTab("chat"), "link"));
+  if (it.options?.length) acts.append(button("Decide in Chat", () => startChat({ id: it.id, text: it.text }), "link"));
   else if (!waiting.length) {
     const ask = it.owner === "you" ? "Help with this" : "Propose steps";
     acts.append(button(ask, () => askAboutPlan(it), "link"));
@@ -2279,9 +2492,9 @@ function planRow(it, pendingById) {
     rm.disabled = true;
     try {
       await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "DELETE" });
-      showToast(waiting.length ? "Removed. Its steps still wait, under Other steps." : "Removed from the plan.");
-      await loadApprovals();
-    } catch (err) { rm.disabled = false; showToast(`Not removed: ${err.message}`); }
+    } catch (err) { rm.disabled = false; showToast(`Not removed: ${err.message}`); return; }
+    showToast(waiting.length ? "Removed. Its steps still wait, under Other steps." : "Removed from the plan.");
+    reloadApprovals();
   });
   acts.append(rm);
   li.append(acts);
@@ -2314,8 +2527,8 @@ function editPlanRow(li, it) {
     save.disabled = true;
     try {
       await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "PATCH", body: { text: t.value, note: n.value } });
-      await loadApprovals();
-    } catch (err) { save.disabled = false; showToast(`Not saved: ${err.message}`); }
+    } catch (err) { save.disabled = false; showToast(`Not saved: ${err.message}`); return; }
+    reloadApprovals();
   });
   li.classList.add("editing");
   li.append(form);
@@ -2330,12 +2543,14 @@ function askAboutPlan(it) {
     : `Propose the exact steps for this, with counts, so I can approve them: ${it.text}`);
 }
 
+// After a change that saved: a failed reload is a reload problem, not "not saved".
+const reloadApprovals = () => loadApprovals().catch((err) => showError("approvals", err));
+
 async function loadApprovals() {
-  const rows = await api("/api/approvals");
+  // Both at once: the plan doesn't wait on the approvals.
+  const [rows, items] = await Promise.all([api("/api/approvals"), api("/api/plan").catch(() => [])]);
   const all = rows.filter((r) => r.status === "pending");
   const byId = new Map(all.map((r) => [r.id, r]));
-  let items = [];
-  try { items = await api("/api/plan"); } catch { items = []; }
   const open = items.filter((i) => i.status !== "done");
   const now = open.filter((i) => i.options?.length || (i.steps?.waiting || []).some((a) => byId.has(a)));
   const claimed = new Set(now.flatMap((i) => (i.steps?.waiting || []).filter((a) => byId.has(a))));
@@ -2430,8 +2645,8 @@ function addTodoForm() {
     add.disabled = true;
     try {
       await api("/api/plan", { method: "POST", body: { text: input.value } });
-      await loadApprovals();
-    } catch (err) { add.disabled = false; showToast(`Not added: ${err.message}`); }
+    } catch (err) { add.disabled = false; showToast(`Not added: ${err.message}`); return; }
+    reloadApprovals();
   });
   return form;
 }
@@ -2442,13 +2657,21 @@ function approveAllButton(cards, n) {
   return armTwoTaps(b, `Tap again to approve all ${n}`, async () => {
     b.disabled = true;
     const todo = cards.filter((c) => c.approve);
+    // While the batch runs, the cards' own buttons hide, so one step is never sent twice.
+    todo.forEach((c) => c.querySelector(".actions")?.setAttribute("hidden", ""));
     for (let i = 0; i < todo.length; i++) {
+      if (typeof todo[i].approve !== "function") continue; // decided by hand meanwhile
       b.textContent = `Approving ${i + 1} of ${todo.length}...`;
       const ok = await todo[i].approve();
-      if (!ok) { b.textContent = `Stopped at ${i + 1} of ${todo.length}: it failed`; return; }
+      if (!ok) {
+        todo.slice(i + 1).forEach((c) => c.approve && c.querySelector(".actions")?.removeAttribute("hidden"));
+        b.disabled = false;
+        b.textContent = "Approve the rest";
+        return;
+      }
     }
     b.textContent = `All ${todo.length} approved`;
-    setTimeout(loadApprovals, 3000);
+    setTimeout(reloadApprovals, 3000);
   });
 }
 
@@ -2489,8 +2712,11 @@ function approvalCard(r) {
   const approveBtn = button("Approve", () => decide(true), "primary");
   const denyBtn = button("Deny", () => decide(false), "danger");
   actions.append(approveBtn, denyBtn);
-  // Returns true when the step ran (or was denied) without an error.
-  const decide = async (approve) => {
+  // Returns true when the step ran (or was denied) without an error. A second tap while it
+  // runs gets the same answer, not a second request.
+  let inFlight = null;
+  const decide = (approve) => inFlight || (inFlight = decideOnce(approve).finally(() => { inFlight = null; }));
+  const decideOnce = async (approve) => {
     actions.hidden = true;
     li.classList.add("working");
     status.hidden = false;
@@ -2505,8 +2731,8 @@ function approvalCard(r) {
       else if (res && res.error) { ok = false; status.textContent = `Failed: ${res.error}`; }
       else status.textContent = `Done. ${resultWords(r.tool, res)}${out.undo ? " You can undo it from the Log tab." : ""}`;
     } catch (err) {
-      ok = false;
-      status.textContent = `Failed: ${err.message}`;
+      if (err.status === 404) status.textContent = "Already decided, elsewhere or earlier.";
+      else { ok = false; status.textContent = `Failed: ${err.message}`; }
     }
     li.classList.remove("working");
     li.classList.add(ok ? "done" : "failed");
@@ -2547,10 +2773,14 @@ function resultWords(tool, res) {
 
 // Memory
 
+let memSeq = 0; // replies can land out of order while typing: only the latest search shows
 async function loadMemory() {
   const q = $("memory-q").value.trim();
   const list = $("memory");
+  const seq = ++memSeq;
   const facts = await api(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+  if (seq !== memSeq) return;
+  clearError("memory");
   list.replaceChildren();
   if (!facts.length) list.append(el("li", q ? "Nothing matches." : "Nothing saved yet. Tell Discreto a preference in Chat, or add one above.", "meta"));
   const from = { you: "Added by you", card: "From card feedback", agent: "Learned in chat" };
@@ -2558,9 +2788,17 @@ async function loadMemory() {
     const li = el("li");
     li.append(el("div", f.statement), el("div", `${from[f.source] || f.source || "Learned in chat"} · ${since(f.created)}`, "meta"));
     const actions = el("div", null, "actions");
-    actions.append(button("Forget", async () => {
-      try { await api(`/api/memory/${f.id}`, { method: "DELETE" }); await loadMemory(); } catch (err) { showError("memory", err); }
-    }, "danger"));
+    // Forgetting can't be undone, so it takes a second tap.
+    const forget = button("Forget", () => {}, "danger");
+    armTwoTaps(forget, "Tap again to forget", async () => {
+      forget.disabled = true;
+      try { await api(`/api/memory/${f.id}`, { method: "DELETE" }); } catch (err) {
+        forget.disabled = false;
+        if (err.status !== 404) { showError("memory", err); return; }
+      }
+      loadMemory().catch((err) => showError("memory", err));
+    });
+    actions.append(forget);
     li.append(actions);
     list.append(li);
   }
@@ -2707,9 +2945,9 @@ function logLine(e) {
 
 async function loadRuns() {
   const box = $("log-runs");
-  box.replaceChildren();
   let out;
   try { out = await api("/api/instances"); } catch { return; }
+  box.replaceChildren(); // after the fetch, so two loads close together don't both draw
   const rows = out.instances || [];
   if (!rows.length) return;
   box.append(el("strong", "Discreto runs"));
@@ -2776,17 +3014,18 @@ function historyRow(r) {
     note(ur.error ? "Undo failed" : `Undone ${since(r.undone)}`, ur.error ? "bad" : "ok");
     if (ur.error) detail.prepend(el("div", `Undo failed: ${ur.error}`, "bad"));
   } else if (r.can_undo) {
-    let armed = false, timer = null;
+    let armed = 0, timer = null;
     const b = button("Undo", async (e) => {
       e.stopPropagation();
       if (!armed) {
-        armed = true;
+        armed = Date.now();
         b.textContent = "Confirm";
         detail.hidden = false;
         li.classList.add("open");
-        timer = setTimeout(() => { armed = false; b.textContent = "Undo"; }, 5000);
+        timer = setTimeout(() => { armed = 0; b.textContent = "Undo"; }, 5000);
         return;
       }
+      if (Date.now() - armed < 800) return; // the same double tap
       clearTimeout(timer);
       side.replaceChildren(el("span", null, "spinner"));
       try {
@@ -2814,6 +3053,7 @@ async function loadLog() {
     : `Run log check failed: ${check.error}`;
   loadRuns();
   loadHistory();
+  loadSpeed().catch(() => {});
   const shown = entries.slice(-300);
   usageSummary(shown);
   const all = $("log-all").checked;
@@ -2828,16 +3068,71 @@ async function loadLog() {
     const { user, ...data } = e.data;
     const det = el("details");
     det.append(el("summary", "Details"));
-    if (e.kind === "model-usage") {
-      det.append(usageTable(usageRows(data.by_model)));
-      det.append(usageTable((data.calls || []).map((c) => ({ ...c, calls: 1, role: c.role + (c.fallback_from ? ` (fallback from ${c.fallback_from})` : "") + (c.error ? " (failed)" : "") }))));
-    } else {
-      det.append(el("pre", JSON.stringify({ kind: e.kind, task: e.task_id, ...data }, null, 2)));
-    }
+    // Built when first opened: 300 entries of formatted JSON up front slow the tab down.
+    det.addEventListener("toggle", () => {
+      if (!det.open || det.dataset.built) return;
+      det.dataset.built = "1";
+      if (e.kind === "model-usage") {
+        det.append(usageTable(usageRows(data.by_model)));
+        det.append(usageTable((data.calls || []).map((c) => ({ ...c, calls: 1, role: c.role + (c.fallback_from ? ` (fallback from ${c.fallback_from})` : "") + (c.error ? " (failed)" : "") }))));
+      } else {
+        det.append(el("pre", JSON.stringify({ kind: e.kind, task: e.task_id, ...data }, null, 2)));
+      }
+    });
     li.append(det);
     list.append(li);
   }
   if (hidden) list.append(el("li", `${hidden} routine agent steps hidden. Tick "Show every entry" to see them.`, "meta"));
+}
+
+// Speed: what Discreto timed in its enclave since it started, slowest first.
+async function loadSpeed() {
+  teleFlush();
+  const t = await api("/api/telemetry");
+  const box = $("log-speed");
+  box.replaceChildren();
+  const det = el("details", null, "speed");
+  const ms = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
+  const lp = t.load_p50 || {};
+  const head = [`Speed since ${since(t.since)}`];
+  if (lp.first_data) head.push(`page ready in ${ms(lp.first_data)}`);
+  const slow = (t.client || []).find((r) => r.key === "/api/chat");
+  if (slow) head.push(`chat replies ${ms(slow.p50)} typical`);
+  const errs = (t.server_errors || []).length + (t.client_errors || []).length;
+  if (errs) head.push(`${errs} recent errors`);
+  det.append(el("summary", head.join(", ")));
+  const table = (title, rows) => {
+    if (!rows.length) return;
+    det.append(el("div", title, "meta"));
+    const tb = el("table", null, "usage");
+    const hr = el("tr");
+    for (const h of ["What", "Count", "Typical", "Slow (p95)", "Max"]) hr.append(el("th", h));
+    tb.append(hr);
+    for (const r of rows.slice(0, 15)) {
+      const tr = el("tr", null, r.errors ? "bad" : "");
+      tr.append(el("td", r.key + (r.errors ? ` (${r.errors} failed)` : "")), el("td", String(r.n)),
+        el("td", ms(r.p50)), el("td", ms(r.p95)), el("td", ms(r.max)));
+      tb.append(tr);
+    }
+    det.append(tb);
+  };
+  table("On your device, end to end", t.client || []);
+  table("Inside Discreto", (t.server || []).filter((r) => !r.key.startsWith("tool ")));
+  table("Agent tools", (t.server || []).filter((r) => r.key.startsWith("tool ")));
+  const errors = [...(t.client_errors || []).map((e) => `Page: ${e.message} (${e.where})`),
+    ...(t.server_errors || []).map((e) => `Server: ${e.key} answered ${e.status}`)];
+  if (errors.length) {
+    det.append(el("div", "Recent errors", "meta"));
+    const ul = el("ul", null, "speed-errors");
+    for (const e of errors.slice(0, 10)) ul.append(el("li", e));
+    det.append(ul);
+  }
+  const foot = [];
+  if (t.memory_mb) foot.push(`peak memory ${Math.round(t.memory_mb)} MB`);
+  if (t.threads) foot.push(`${t.threads} threads`);
+  foot.push("kept in Discreto's memory only, cleared on restart");
+  det.append(el("div", foot.join(", "), "meta"));
+  box.append(det);
 }
 
 $("log-all").addEventListener("change", () => loadLog().catch((err) => showError("log", err)));
@@ -3248,8 +3543,10 @@ async function paintRemember() {
   // Face ID with the synced passkey opens them.
   // "Forget" on this device also stops that, until keys are saved here again.
   // A device whose keys also came from there follows a newer copy made for this site.
-  if (!localStorage.getItem(SKIP_PUBLISHED)) adoptVault(await publishedVault(CONFIG_REPO));
-  if (!(await isUp())) { showStopped(); return; }
+  // The keys' copy and the health check go out together: they don't depend on each other.
+  const up = isUp();
+  if (!localStorage.getItem(SKIP_PUBLISHED)) adoptVault(bootVault = await publishedVault(CONFIG_REPO));
+  if (!(await up)) { showStopped(); return; }
   if (!(await verify())) return;
   for (const b of document.querySelectorAll("button.bio")) b.textContent = `Unlock with ${BIO}`;
   await paintRemember();
