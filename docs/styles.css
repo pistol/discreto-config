@@ -292,7 +292,7 @@ button.link.step-more { padding: 2px 0; font-size: 13px; color: var(--link); tex
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; color: var(--fg2); }
 .model-menu.up { top: auto; bottom: calc(100% + 10px); }
 #tab-chat.is-empty .messages { flex: 0 0 auto; padding: 0; }
-@media (max-width: 560px) { .model-menu { right: -50px; width: min(320px, 92vw); } }
+@media (max-width: 560px) { .model-menu { right: -50px; width: min(320px, 92vw); font-size: 13px; } }
 .m-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; text-align: left; border: 0; border-radius: 10px; padding: 10px 12px; font: inherit; color: inherit; }
 .m-row:hover { background: hsl(0 0% 50% / .1); }
 .m-row.selected { background: hsl(34.84 55.36% 78.04% / .2); color: var(--fg); }

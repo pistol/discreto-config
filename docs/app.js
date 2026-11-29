@@ -15,7 +15,7 @@ import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.65";
+const PAGE_VERSION = "0.0.66";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1098,7 +1098,7 @@ function statsLine(id) {
     bar.append(fill);
     smart.append(bar, el("span", `${st.pct}% of Opus${st.weak ? ", weak at agent work" : ""}`));
   } else smart.append(el("span", "Intelligence not rated"));
-  const fast = el("span", here != null ? `${here} tok/s here` : st?.tps ? `~${st.tps} tok/s elsewhere` : "", "m-stat");
+  const fast = el("span", here != null ? `${here} tok/s measured` : st?.tps ? `~${st.tps} tok/s typical` : "", "m-stat");
   row.append(smart, fast);
   return [row];
 }
@@ -1177,7 +1177,7 @@ function renderModelMenu() {
     groups.get(groupOf(m)).push(m);
   }
   for (const m of top) parts.push(modelRow(m, m.id === model));
-  const statsNote = el("p", `Intelligence: Artificial Analysis Intelligence Index, as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Speed: output tokens per second, measured on your Discreto once a model has a few replies, otherwise the typical speed at other providers.`, "m-note");
+  const statsNote = el("p", `Intelligence: Artificial Analysis Intelligence Index, as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Speed: output tokens per second. Measured is from your own replies on this Discreto, after a couple with that model. Typical is what Artificial Analysis measured at other providers, since none benchmark Tinfoil.`, "m-note");
   const cur = model !== "auto" ? modelById(model) : null;
   if (cur && cur.effort.length) {
     parts.push(el("div", null, "m-div"));
@@ -1257,6 +1257,13 @@ function placeModelMenu() {
   const up = below < Math.min(menu.scrollHeight, 480) && above > below;
   menu.classList.toggle("up", up);
   menu.style.maxHeight = `${Math.max(160, Math.min(up ? above : below, vh * 0.7))}px`;
+  // On a phone the menu spans the screen, 12px from each side, so its lines wrap less.
+  const vw = document.documentElement.clientWidth;
+  if (vw <= 560) {
+    const pick = menu.parentElement.getBoundingClientRect();
+    menu.style.width = `${vw - 24}px`;
+    menu.style.right = `${pick.right - (vw - 12)}px`;
+  } else { menu.style.width = ""; menu.style.right = ""; }
 }
 window.addEventListener("resize", placeModelMenu);
 function closeModelMenu() {
