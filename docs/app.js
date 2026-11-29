@@ -15,7 +15,7 @@ import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.68";
+const PAGE_VERSION = "0.0.69";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1717,6 +1717,33 @@ async function openChat(id) {
   $("chat-input").placeholder = currentAbout ? "Ask about this, or ask for a change" : "Ask anything privately...";
   showChatHead();
   loadDecisions();
+  if (chat.running_turn) resumeTurn(chat.id, chat.running_turn);
+}
+
+// A reply still being written when the conversation was reopened: show its steps live,
+// then reload the conversation once it's done, so the reply appears without a refresh.
+function resumeTurn(id, turn) {
+  const gen = chatGen;
+  const pendingMsg = el("div", null, "msg assistant pending");
+  const steps = stepsBlock([], { live: true });
+  pendingMsg.append(steps.node);
+  $("messages").append(pendingMsg);
+  pendingMsg.scrollIntoView({ block: "end" });
+  setThinking(true);
+  let lastAt = 0;
+  (async () => {
+    for (let i = 0; i < 400 && gen === chatGen; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      if (gen !== chatGen) return;
+      let live;
+      try { live = await api(`/api/chat/live?turn=${encodeURIComponent(turn)}`); } catch { break; }
+      if (live.trace?.length > lastAt) { lastAt = live.trace.length; steps.add(live.trace); }
+      if (!live.running) break;
+    }
+    if (gen !== chatGen) return;
+    setThinking(false);
+    openChat(id);
+  })();
 }
 
 function closeChatsMenu() {
@@ -1815,7 +1842,20 @@ async function loadDecisions() {
     open = open.filter((i) => i.id === currentAbout);
     box.hidden = !open.length;
     if (!open.length) {
-      if (it) { box.hidden = false; box.append(el("div", it.chosen ? `Decided: ${it.chosen.label}.` : "This decision is closed.", "dec-head")); }
+      if (!it) return;
+      box.hidden = false;
+      if (it.options?.length) {
+        box.append(el("div", it.chosen ? `Decided: ${it.chosen.label}.` : "This decision is closed.", "dec-head"));
+        return;
+      }
+      // A plan item with nothing to pick: say what the conversation is about, and whether it's done.
+      box.append(el("div", it.status === "done" ? "This conversation is about (done)" : "This conversation is about", "dec-head"));
+      const card = el("div", null, "decision");
+      card.append(el("div", it.text, "dec-q"));
+      if (it.note) card.append(el("div", it.note, "dec-note"));
+      const n = it.steps?.waiting?.length || 0;
+      if (n) card.append(button(`${plural(n, "step")} waiting in Approvals`, () => showTab("approvals"), "link"));
+      box.append(card);
       return;
     }
     box.append(el("div", "This conversation is about", "dec-head"));
