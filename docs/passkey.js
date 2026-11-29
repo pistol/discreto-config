@@ -97,13 +97,17 @@ export function adoptVault(published) {
   return true;
 }
 
-// After Face ID couldn't open the keys saved here, drop them if this device only
-// picked them up from the config repo (they come back if still published for this
-// site). A vault made here, or one that isn't the published copy, always stays.
+// After Face ID couldn't open the keys saved here, drop them if they are for another
+// site and this device only picked them up from the config repo (they come back if
+// still published for this site). Keys for this site, a vault made here, or one that
+// isn't the published copy always stay.
 // Returns true when they were dropped.
 export function dropStaleVault(published) {
   const mine = localVault();
   if (!mine) return false;
+  // Keys for this site are never stale. Face ID failing on them means it was cancelled,
+  // timed out or wasn't allowed yet, and the synced passkey can still open them later.
+  if (opensHere(mine)) return false;
   if (!localStorage.getItem(ADOPTED) && !(!mine.host && same(mine, clean(published)))) return false;
   forgetVault();
   return true;
