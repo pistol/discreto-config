@@ -373,6 +373,7 @@ async function resumeAfterStart(secrets) {
 let lastKeyChecked = true;
 async function unlockStorage(key, initialize) {
   const msg = $("storage-msg");
+  msg.hidden = false;
   msg.textContent = initialize ? "Setting up storage..." : "Unlocking...";
   try {
     const res = await api("/api/storage/unlock", { method: "POST", body: { key, initialize } });
@@ -538,6 +539,8 @@ async function openKeys() {
       $("login-manual").hidden = false;
       $("storage-bio").hidden = true;
       $("storage-manual").hidden = false;
+      $("storage-msg").textContent = `The ${BIO} keys on this device were old ones for another address, so they're removed. Enter your storage key to unlock.`;
+      $("storage-msg").hidden = false;
       $("start-btn").textContent = "Start Discreto";
       $("gh-token").hidden = false;
       const why = `The keys on this device were old ones for another address, so they're removed. Sign in once here, then set up ${BIO} and it carries to your other devices.`;
