@@ -15,7 +15,7 @@ import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.67";
+const PAGE_VERSION = "0.0.68";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1085,30 +1085,42 @@ function menuRow(content, { selected = false, onPick, cls = "" } = {}) {
 
 // Intelligence as a share of the latest Opus, with a small bar, and speed: measured on this
 // Discreto when there is enough to go on, otherwise the typical speed elsewhere.
-function statsLine(id) {
-  const st = statsFor(id);
-  const here = measuredSpeed(id);
-  if (!st && here == null) return [];
-  const row = el("span", null, "m-stats");
-  const smart = el("span", null, "m-stat");
+// The name line: context size and intelligence (a short bar for the share of Opus, then
+// the percent), so the row's first line carries what you compare models by.
+function headStats(m) {
+  const st = statsFor(m.id);
+  const out = el("span", null, "m-chips");
+  if (m.context) out.append(el("span", fmtContext(m.context), "m-chip"));
+  const iq = el("span", null, "m-chip m-iq");
   if (st?.pct != null) {
     const bar = el("span", null, "m-bar");
     const fill = el("span", null, "m-fill");
     fill.style.width = `${Math.max(3, Math.min(100, st.pct))}%`;
     bar.append(fill);
-    smart.append(bar, el("span", `${st.pct}% of Opus${st.weak ? ", weak at agent work" : ""}`));
-  } else smart.append(el("span", "Intelligence not rated"));
-  const fast = el("span", here != null ? `${here} tok/s measured` : st?.tps ? `~${st.tps} tok/s typical` : "", "m-stat");
-  row.append(smart, fast);
-  return [row];
+    iq.append(bar, el("span", `${st.pct}%`));
+    iq.title = `${st.pct}% of ${OPUS.name} on the Artificial Analysis Intelligence Index`;
+  } else iq.append(el("span", "unrated"));
+  out.append(iq);
+  return out;
+}
+const fmtPriceShort = (n) => (Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`);
+// The second line: price in and out, speed, and a weak-at-agents warning where it applies.
+function metaLine(m) {
+  const st = statsFor(m.id);
+  const here = measuredSpeed(m.id);
+  const parts = [`${fmtPriceShort(m.price_in)} / ${fmtPriceShort(m.price_out)} per 1M`];
+  if (here != null) parts.push(`${here} tok/s measured`);
+  else if (st?.tps) parts.push(`~${st.tps} tok/s typical`);
+  if (st?.weak) parts.push("weak at agent work");
+  return parts.join(" · ");
 }
 
 function modelRow(m, selected) {
   const text = el("span", null, "m-text");
-  text.append(el("span", m.label, "m-label"));
+  const head = el("span", null, "m-head");
+  head.append(el("span", m.label, "m-label"), headStats(m));
+  text.append(head, el("span", metaLine(m), "m-meta"));
   if (selected && m.description) text.append(el("span", m.description, "m-desc"));
-  text.append(el("span", `${fmtContext(m.context)} context · ${fmtPrice(m.price_in)} / ${fmtPrice(m.price_out)} per 1M tokens`, "m-meta"));
-  text.append(...statsLine(m.id));
   if (m.experimental) text.append(el("span", "Experimental", "m-badge"));
   // Runs outside Tinfoil: say where, and what protects the mail.
   if (m.provider && m.provider !== "tinfoil") {
@@ -1177,7 +1189,7 @@ function renderModelMenu() {
     groups.get(groupOf(m)).push(m);
   }
   for (const m of top) parts.push(modelRow(m, m.id === model));
-  const statsNote = el("p", `Intelligence: Artificial Analysis Intelligence Index, as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Speed: output tokens per second. Measured is from your own replies and runs on this Discreto. Typical is what Artificial Analysis measured at other providers, since none benchmark Tinfoil.`, "m-note");
+  const statsNote = el("p", `Each model shows its context size and intelligence: the Artificial Analysis Intelligence Index as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Below that: price per 1M tokens in / out, and speed in output tokens per second. Measured is from your own replies and runs on this Discreto. Typical is what Artificial Analysis measured at other providers, since none benchmark Tinfoil.`, "m-note");
   const cur = model !== "auto" ? modelById(model) : null;
   if (cur && cur.effort.length) {
     parts.push(el("div", null, "m-div"));
@@ -1308,8 +1320,54 @@ function usageLine(u) {
   return parts.join(" · ");
 }
 
-function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null } = {}) {
+// Copies text, with a fallback for browsers that refuse the clipboard API.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {
+    const t = el("textarea");
+    t.value = text;
+    t.setAttribute("readonly", "");
+    t.style.position = "fixed";
+    t.style.opacity = "0";
+    document.body.append(t);
+    t.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    t.remove();
+    return ok;
+  }
+}
+
+function msgAction(label, paths, onClick) {
+  const b = button("", onClick, "icon-btn msg-act");
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  b.append(icon(paths));
+  return b;
+}
+
+const COPY_ICON = ["M9 9h10v10H9z", "M5 15V5h10"];
+const RETRY_ICON = ["M4 12a8 8 0 1 0 2.4-5.7", "M4 4v5h5"];
+
+// The whole conversation as text, for the clipboard.
+function chatAsText() {
+  const parts = [];
+  if (chatTitle) parts.push(chatTitle, "");
+  for (const m of $("messages").querySelectorAll(".msg")) {
+    if (m.copyText === undefined) continue;
+    parts.push(`${m.classList.contains("user") ? "You" : "Discreto"}:`, m.copyText, "");
+  }
+  return parts.join("\n").trim();
+}
+
+async function copyChat() {
+  const text = chatAsText();
+  if (!text) { showToast("Nothing to copy yet."); return; }
+  showToast((await copyText(text)) ? "Copied the conversation." : "Couldn't copy here.");
+}
+
+function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "" } = {}) {
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
+  div.copyText = text;
   if (who === "assistant" && trace?.length) {
     div.append(stepsBlock(trace, { ms: usage?.ms || 0 }).node);
   } else if (who === "assistant" && thinking) {
@@ -1322,7 +1380,22 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
   for (const c of usage?.caveats || []) div.append(el("div", c, "caveat"));
   if (approvals) div.append(button(`Open Approvals (${approvals} waiting)`, () => showTab("approvals"), "link"));
   const foot = el("div", null, "when");
-  foot.append(el("span", since(ts)));
+  const acts = el("span", null, "msg-acts");
+  const copy = msgAction("Copy", COPY_ICON, async () => {
+    const ok = await copyText(text);
+    copy.title = ok ? "Copied" : "Couldn't copy";
+    copy.classList.toggle("copied", ok);
+    setTimeout(() => { copy.title = "Copy"; copy.classList.remove("copied"); }, 1500);
+  });
+  acts.append(copy);
+  // Retry asks the same question again, in this conversation, with the model picked now.
+  if (who === "assistant" && prompt) {
+    acts.append(msgAction("Retry", RETRY_ICON, () => {
+      if ($("chat-send").disabled) { showToast("Wait for the reply in progress."); return; }
+      sendChat(prompt);
+    }));
+  }
+  foot.append(acts, el("span", since(ts)));
   const line = usageLine(usage);
   if (line) foot.append(el("span", ` · ${line}`, "usage"));
   div.append(foot);
@@ -1562,14 +1635,14 @@ async function sendChat(message) {
     const n = (out.pending_approvals || []).length;
     noteSpeed(out.usage, turn);
     addMessage("assistant", out.reply || "(no reply)", { approvals: n, usage: summarizeUsage(out),
-      thinking: out.thinking || "", trace: out.trace || null });
+      thinking: out.thinking || "", trace: out.trace || null, prompt: message });
     setContext(out.usage);
     if (n) refreshBadges();
     loadDecisions();
   } catch (err) {
     unfollow();
     pendingMsg.remove();
-    if (gen === chatGen) addMessage("assistant", err.message, { cls: "error" });
+    if (gen === chatGen) addMessage("assistant", err.message, { cls: "error", prompt: message });
   } finally {
     if (gen === chatGen) setThinking(false);
   }
@@ -1632,11 +1705,13 @@ async function openChat(id) {
   chatTitle = chat.title;
   saveChat();
   clearChat();
+  let asked = "";
   for (const m of chat.messages || []) {
     const usage = m.usage ? summarizeUsage({ usage: m.usage, cost_usd: m.cost_usd }) : null;
     if (m.who === "assistant") noteSpeed(m.usage, `${chat.id}:${m.ts}`);
+    if (m.who === "user") asked = m.text;
     addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
-      trace: m.trace || null });
+      trace: m.trace || null, prompt: m.who === "assistant" ? asked : "" });
     if (m.who === "assistant" && m.usage) setContext(m.usage);
   }
   $("chat-input").placeholder = currentAbout ? "Ask about this, or ask for a change" : "Ask anything privately...";
@@ -1677,6 +1752,10 @@ function renderChatsMenu() {
   const menu = $("chats-menu");
   menu.replaceChildren(el("div", "Your conversations", "m-head"));
   menu.append(menuRow([icon(["M12 5v14", "M5 12h14"]), el("span", "New chat", "m-text")], { onPick: () => startChat() }));
+  if ($("messages").querySelector(".msg")) {
+    menu.append(menuRow([icon(COPY_ICON), el("span", "Copy this conversation", "m-text")],
+      { onPick: () => { closeChatsMenu(); copyChat(); } }));
+  }
   if (!chatList.length) menu.append(el("div", "No saved conversations yet.", "m-empty"));
   for (const c of chatList) {
     const row = el("div", null, "c-row");
@@ -2079,44 +2158,9 @@ function describeStep(r) {
   return { title, facts, body };
 }
 
-// The plan: what waits on you and what Discreto is working through. An item that
-// carries steps shows them here to approve in place, and reads as done once every
-// step is decided.
-async function loadPlan(pendingById = new Map()) {
-  const box = $("plan");
-  let items = [];
-  try { items = await api("/api/plan"); } catch { items = []; }
-  box.replaceChildren();
-  box.hidden = !items.length;
-  const claimed = new Set();
-  if (!items.length) return claimed;
-  const sections = [["you", "Waiting on you", "ul"], ["discreto", "Discreto is working on", "ol"]];
-  for (const [owner, heading, tag] of sections) {
-    const mine = items.filter((i) => i.owner === owner);
-    if (!mine.length) continue;
-    const open = mine.filter((i) => i.status !== "done");
-    const done = mine.filter((i) => i.status === "done");
-    const sec = el("div", null, "plan-sec");
-    sec.append(el("h3", `${heading} (${open.length})`));
-    const list = el(tag, null, "plan-list");
-    for (const it of open) {
-      for (const a of it.steps?.waiting || []) if (pendingById.has(a)) claimed.add(a);
-      list.append(planRow(it, pendingById));
-    }
-    if (!open.length) list.append(el("li", "Nothing open.", "meta"));
-    sec.append(list);
-    if (done.length) {
-      const more = el("details", null, "plan-done");
-      more.append(el("summary", `${done.length} done`));
-      const dl = el("ul", null, "plan-list");
-      for (const it of done) dl.append(planRow(it, pendingById));
-      more.append(dl);
-      sec.append(more);
-    }
-    box.append(sec);
-  }
-  return claimed;
-}
+// Approvals: what waits for a yes comes first, then the plan, which you can edit.
+// A plan item that carries steps shows them in place to approve; one with nothing to
+// approve says so, and can be reworded, removed, ticked off or sent to Discreto for steps.
 
 function stepWords(st) {
   const bits = [];
@@ -2126,29 +2170,46 @@ function stepWords(st) {
   return bits.join(", ");
 }
 
+// Why an open item has nothing to approve, in a word.
+function planState(it, waiting) {
+  if (waiting.length) return null;
+  if (it.options?.length) return chip("Decision", "c-strong");
+  if (it.note && /\b(after|until|once|waits?|blocked)\b/i.test(it.note)) return chip("Blocked", "c-warn");
+  if (it.owner === "you") return chip("You do this");
+  return chip("No steps proposed yet");
+}
+
 function planRow(it, pendingById) {
   const li = el("li", null, it.status === "done" ? "plan-item done" : "plan-item");
   const label = el("label");
   const box = document.createElement("input");
   box.type = "checkbox";
   box.checked = it.status === "done";
+  box.setAttribute("aria-label", it.status === "done" ? "Mark not done" : "Mark done");
   if (it.auto_done) { box.disabled = true; box.title = "Done: every step was decided"; }
   box.addEventListener("change", async () => {
     box.disabled = true;
     try {
       await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "POST", body: { done: box.checked } });
       await loadApprovals();
-    } catch { box.checked = !box.checked; box.disabled = false; }
+    } catch (err) { box.checked = !box.checked; box.disabled = false; showToast(err.message); }
   });
-  label.append(box, el("span", it.text));
+  const text = el("span", it.text, "plan-text");
+  label.append(box, text);
   li.append(label);
-  if (it.note) li.append(el("div", it.note, "meta"));
   const st = it.steps;
+  const waiting = (st?.waiting || []).map((a) => pendingById.get(a)).filter(Boolean);
+  const open = it.status !== "done";
+  const sub = el("div", null, "plan-sub");
+  const state = open ? planState(it, waiting) : null;
+  if (state) sub.append(state);
+  if (it.note) sub.append(el("span", it.note, "meta"));
+  if (sub.childNodes.length) li.append(sub);
   if (st) {
-    const waiting = (st.waiting || []).map((a) => pendingById.get(a)).filter(Boolean);
     const past = stepWords(st);
-    if (it.status !== "done" && waiting.length) {
+    if (open && waiting.length) {
       const more = el("details", null, "plan-steps");
+      more.open = true;
       more.append(el("summary", `${plural(waiting.length, "step")} to review${past ? ` (${past})` : ""}`));
       const cards = waiting.map((r) => approvalCard(r));
       const ul = el("ul", null, "plan-cards");
@@ -2164,41 +2225,175 @@ function planRow(it, pendingById) {
       li.append(el("div", `${plural(st.total, "step")}: ${past}`, "meta"));
     }
   }
-  if (it.options?.length && it.status !== "done") li.append(button("Decide in Chat", () => showTab("chat"), "link"));
   if (it.chosen) li.append(el("div", `You chose: ${it.chosen.label}${it.chosen.note ? ` (${it.chosen.note})` : ""}`, "meta"));
+  if (!open) return li;
+  const acts = el("div", null, "plan-acts");
+  if (it.options?.length) acts.append(button("Decide in Chat", () => showTab("chat"), "link"));
+  else if (!waiting.length) {
+    const ask = it.owner === "you" ? "Help with this" : "Propose steps";
+    acts.append(button(ask, () => askAboutPlan(it), "link"));
+  }
+  acts.append(button("Edit", () => editPlanRow(li, it), "link"));
+  const rm = button("Remove", () => {}, "link danger-link");
+  armTwoTaps(rm, "Tap again to remove", async () => {
+    rm.disabled = true;
+    try {
+      await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+      showToast(waiting.length ? "Removed. Its steps still wait, under Other steps." : "Removed from the plan.");
+      await loadApprovals();
+    } catch (err) { rm.disabled = false; showToast(`Not removed: ${err.message}`); }
+  });
+  acts.append(rm);
+  li.append(acts);
   return li;
 }
 
+// Rewords an item and its note in place.
+function editPlanRow(li, it) {
+  if (li.querySelector(".plan-edit")) return;
+  const form = el("form", null, "plan-edit");
+  const t = el("textarea");
+  t.value = it.text;
+  t.rows = 2;
+  t.maxLength = 400;
+  t.setAttribute("aria-label", "Item");
+  const n = el("input");
+  n.type = "text";
+  n.value = it.note || "";
+  n.maxLength = 200;
+  n.placeholder = "Note, like what it waits on (optional)";
+  n.setAttribute("aria-label", "Note");
+  const save = el("button", "Save", "primary");
+  save.type = "submit";
+  const cancel = button("Cancel", () => { form.remove(); li.classList.remove("editing"); });
+  const row = el("div", null, "actions");
+  row.append(save, cancel);
+  form.append(t, n, row);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    try {
+      await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "PATCH", body: { text: t.value, note: n.value } });
+      await loadApprovals();
+    } catch (err) { save.disabled = false; showToast(`Not saved: ${err.message}`); }
+  });
+  li.classList.add("editing");
+  li.append(form);
+  t.focus();
+}
+
+// Opens a chat about the item and asks Discreto for exact steps, each to approve.
+function askAboutPlan(it) {
+  startChat({ id: it.id, text: it.text });
+  sendChat(it.owner === "you"
+    ? `Help me with this: ${it.text}. Tell me exactly what to do, and propose any steps you can take for me.`
+    : `Propose the exact steps for this, with counts, so I can approve them: ${it.text}`);
+}
+
 async function loadApprovals() {
-  const list = $("approvals");
   const rows = await api("/api/approvals");
   const all = rows.filter((r) => r.status === "pending");
-  const claimed = await loadPlan(new Map(all.map((r) => [r.id, r])));
+  const byId = new Map(all.map((r) => [r.id, r]));
+  let items = [];
+  try { items = await api("/api/plan"); } catch { items = []; }
+  const open = items.filter((i) => i.status !== "done");
+  const now = open.filter((i) => i.options?.length || (i.steps?.waiting || []).some((a) => byId.has(a)));
+  const claimed = new Set(now.flatMap((i) => (i.steps?.waiting || []).filter((a) => byId.has(a))));
+  const loose = all.filter((r) => !claimed.has(r.id));
+  const decisions = now.filter((i) => i.options?.length).length;
+
+  const head = $("approvals-summary");
+  const bits = [];
+  if (all.length) bits.push(`${plural(all.length, "step")} ${all.length === 1 ? "waits" : "wait"} for your approval`);
+  if (decisions) bits.push(`${plural(decisions, "decision")} to make in Chat`);
+  head.textContent = bits.length
+    ? `${bits.join(", and ")}. Nothing changes until you approve.`
+    : "Nothing waits for your approval right now.";
+
+  const nowBox = $("plan-now");
+  nowBox.replaceChildren();
+  nowBox.hidden = !now.length;
+  if (now.length) {
+    const ul = el("ul", null, "plan-list");
+    for (const it of now) ul.append(planRow(it, byId));
+    nowBox.append(ul);
+  }
+
+  const list = $("approvals");
   list.replaceChildren();
-  const pending = all.filter((r) => !claimed.has(r.id));
-  if (!pending.length) {
-    list.append(el("li", claimed.size ? "No other steps are waiting for you." : "No steps are waiting for you.", "meta"));
-    return;
+  if (loose.length) {
+    const order = Object.keys(KINDS);
+    const groups = new Map();
+    for (const r of loose) {
+      const key = KINDS[r.tool] ? r.tool : "other";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    const rank = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
+    const keys = [...groups.keys()].sort((x, y) => rank(x) - rank(y));
+    for (const key of keys) {
+      const items = groups.get(key);
+      const g = KINDS[key] ? KINDS[key].group : "Other steps";
+      const h = el("li", null, "group-head");
+      h.append(el("span", `${g} (${items.length})`));
+      const cards = items.map((r) => approvalCard(r));
+      if (items.length > 1) h.append(approveAllButton(cards, items.length));
+      list.append(h, ...cards);
+    }
   }
-  list.append(el("li", `${plural(pending.length, "step")} ${claimed.size ? "outside the plan " : ""}wait for you. Nothing changes until you approve each one.`, "meta summary"));
-  const order = Object.keys(KINDS);
-  const groups = new Map();
-  for (const r of pending) {
-    const key = KINDS[r.tool] ? r.tool : "other";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(r);
+
+  renderPlan(open.filter((i) => !now.includes(i)), items.filter((i) => i.status === "done"), byId);
+}
+
+// The rest of the plan, nothing in it to approve: your to-dos and Discreto's list.
+function renderPlan(rest, done, byId) {
+  const box = $("plan");
+  box.replaceChildren();
+  box.hidden = false;
+  box.append(el("h2", "Plan", "plan-title"),
+    el("p", "Nothing here changes anything by itself. Edit or remove what's wrong, or ask Discreto to propose steps.", "meta"));
+  const sections = [["you", "Your to-dos", "ul"], ["discreto", "Discreto's list", "ol"]];
+  for (const [owner, heading, tag] of sections) {
+    const mine = rest.filter((i) => i.owner === owner);
+    if (!mine.length && owner !== "you") continue;
+    const sec = el("div", null, "plan-sec");
+    sec.append(el("h3", `${heading} (${mine.length})`));
+    const list = el(tag, null, "plan-list");
+    for (const it of mine) list.append(planRow(it, byId));
+    sec.append(list);
+    if (owner === "you") sec.append(addTodoForm());
+    box.append(sec);
   }
-  const rank = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
-  const keys = [...groups.keys()].sort((x, y) => rank(x) - rank(y));
-  for (const key of keys) {
-    const items = groups.get(key);
-    const g = KINDS[key] ? KINDS[key].group : "Other steps";
-    const head = el("li", null, "group-head");
-    head.append(el("span", `${g} (${items.length})`));
-    const cards = items.map((r) => approvalCard(r));
-    if (items.length > 1) head.append(approveAllButton(cards, items.length));
-    list.append(head, ...cards);
+  if (done.length) {
+    const more = el("details", null, "plan-done");
+    more.append(el("summary", `${done.length} done`));
+    const dl = el("ul", null, "plan-list");
+    for (const it of done) dl.append(planRow(it, byId));
+    more.append(dl);
+    box.append(more);
   }
+}
+
+function addTodoForm() {
+  const form = el("form", null, "plan-add");
+  const input = el("input");
+  input.type = "text";
+  input.maxLength = 400;
+  input.placeholder = "Add a to-do";
+  input.setAttribute("aria-label", "Add a to-do");
+  const add = el("button", "Add");
+  add.type = "submit";
+  form.append(input, add);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    add.disabled = true;
+    try {
+      await api("/api/plan", { method: "POST", body: { text: input.value } });
+      await loadApprovals();
+    } catch (err) { add.disabled = false; showToast(`Not added: ${err.message}`); }
+  });
+  return form;
 }
 
 // One tap arms it, a second tap within five seconds runs each step in turn.

@@ -302,10 +302,12 @@ button.link.step-more { padding: 2px 0; font-size: 13px; color: var(--link); tex
 .m-label { font-weight: 500; }
 .m-desc, .m-meta, .m-muted { font-size: 12px; color: var(--muted); }
 .m-meta { opacity: .9; }
-/* Intelligence and speed under each model: a short bar for the share of Opus, then text. */
-.m-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 3px; }
-.m-stat { display: inline-flex; align-items: center; gap: 6px; }
-.m-bar { position: relative; width: 44px; height: 5px; border-radius: 3px; background: hsl(0 0% 50% / .22); overflow: hidden; flex: none; }
+/* The name line: name, then context size and intelligence (a short bar for the share of Opus). */
+.m-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.m-head .m-label { flex: 0 1 auto; min-width: 0; }
+.m-chips { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.m-chip { display: inline-flex; align-items: center; gap: 5px; }
+.m-bar { position: relative; width: 28px; height: 5px; border-radius: 3px; background: hsl(0 0% 50% / .22); overflow: hidden; flex: none; }
 .m-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--accent); }
 .m-badge.m-warn, .msg .caveat { background: none; color: #8a5200; border: 1px solid #8a5200; }
 .msg .caveat { margin-top: 6px; font-size: 12px; padding: 2px 8px; border-radius: 6px; width: fit-content; max-width: 100%; }
@@ -517,3 +519,30 @@ details.more summary { cursor: pointer; font-size: 14px; color: var(--muted, inh
 #toasts .toast { margin: 0 0 8px; }
 /* Menus show where focus is when moved with the keyboard. */
 .m-row:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+
+/* Approvals: what waits for a yes, then the editable plan */
+.approvals-summary { margin: 4px 0 10px; font-weight: 600; }
+.plan-now { margin: 0 0 10px; }
+.plan-now > .plan-list > .plan-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.plan-title { font-size: 1.05rem; margin: 2px 0 2px; }
+.plan { margin-top: 18px; }
+.plan-sub { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 2px 0 0 26px; font-size: 13px; }
+.plan-sub .chip { font-size: 12px; }
+.plan-acts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 4px 26px; }
+.plan-acts button.link { font-size: 13px; padding: 6px 0; min-height: 32px; text-decoration: none; color: var(--link, inherit); }
+.plan-acts button.danger-link { color: var(--bad); }
+ol.plan-list > .plan-item { margin-left: 0; }
+.plan-edit { display: grid; gap: 6px; margin: 6px 0 6px 26px; }
+.plan-edit textarea, .plan-edit input { width: 100%; box-sizing: border-box; font: inherit; }
+.plan-edit .actions { display: flex; gap: 8px; }
+.plan-item.editing > .plan-acts { display: none; }
+.plan-add { display: flex; gap: 8px; margin: 8px 0 2px; }
+.plan-add input { flex: 1; min-width: 0; }
+
+/* Chat: copy and retry on each message */
+.msg .when { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; }
+.msg.user .when { justify-content: flex-end; }
+.msg-acts { display: inline-flex; gap: 0; margin-right: 6px; }
+.icon-btn.msg-act { width: 32px; height: 32px; border-radius: 8px; color: var(--muted); }
+.icon-btn.msg-act .ico { width: 16px; height: 16px; }
+.icon-btn.msg-act.copied { color: var(--ok); }

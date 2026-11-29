@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=29">
+  <link rel="stylesheet" href="styles.css?v=31">
 </head>
 <body>
   <header id="topbar">
@@ -146,8 +146,10 @@
     </div>
 
     <div id="tab-approvals" class="tab" hidden>
-      <div id="plan" class="plan" hidden></div>
+      <p id="approvals-summary" class="approvals-summary"></p>
+      <div id="plan-now" class="plan-now" hidden></div>
       <ul id="approvals"></ul>
+      <div id="plan" class="plan" hidden></div>
     </div>
 
     <div id="tab-memory" class="tab" hidden>
@@ -186,6 +188,6 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=67"></script>
+  <script type="module" src="app.js?v=70"></script>
 </body>
 </html>

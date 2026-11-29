@@ -4,13 +4,13 @@
   "config_repo_name": "discreto-config",
   "org": "discreto",
   "instance": "app",
-  "digest": "sha256:f01f1ce6a6a45130c8d8b201a5304cb59988c3672524dd509cdd44fc8fad8b5d",
+  "digest": "sha256:af54f168c9b57545e2df01164eecd4d1b38d48de95c7a8575f78a868464a93b0",
   "google": true,
   "idle": true,
   "venice": true,
   "phala": true,
+  "freeze": true,
   "container_id": "4b4989ce-7a75-4977-9436-010a64c701de",
   "idle_minutes": 60,
-  "web_domain": "discreto.valentin.pistol.net",
-  "freeze": true
+  "web_domain": "discreto.valentin.pistol.net"
 }
