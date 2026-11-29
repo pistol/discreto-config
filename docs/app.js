@@ -1196,8 +1196,11 @@ function renderContext() {
   box.classList.toggle("warn", pct >= 80);
 }
 
+let lastCalls = null; // the model calls behind the last answer, for the shield's Models section
+
 function setContext(rawUsage) {
   lastContext = contextFrom(rawUsage) || lastContext;
+  if (rawUsage?.calls?.length) lastCalls = rawUsage.calls;
   renderContext();
 }
 
@@ -1304,6 +1307,7 @@ let chatGen = 0;         // bumps on every switch, so a late reply never lands i
 function clearChat() {
   chatGen++;
   lastContext = null;
+  lastCalls = null;
   renderContext();
   $("messages").replaceChildren();
   setThinking(false);
@@ -2416,6 +2420,130 @@ const VERIFY_GROUPS = [
     } },
 ];
 
+const ROUTE_WORDS = { tinfoil: "Tinfoil", venice: "Venice", aci: "Phala" };
+
+function atTime(v) {
+  if (!v) return "";
+  const d = typeof v === "number" ? new Date(v * 1000) : new Date(v);
+  return isNaN(d) ? String(v) : d.toLocaleString();
+}
+
+// What the last answer's model ran on and what was checked about it, route by route.
+// Only Tinfoil's own router is checked by Discreto on that route; the GPU checks behind
+// each route are done by others, and the text says who.
+function modelFacts(call) {
+  const a = call.attestation || {};
+  const name = modelById(call.model)?.label || call.model;
+  const route = call.provider || a.provider || "tinfoil";
+  if (route === "tinfoil" && !call.attestation) {
+    return { ok: false, name, route, key: ["", ""], rows: [],
+      lead: `${name} answered on Tinfoil, before Discreto kept a record of each check. Your next message will show it here.` };
+  }
+  if (route === "tinfoil") {
+    const steps = Object.values(a.steps || {});
+    const ok = a.verified && steps.length && steps.every((x) => x === "success" || x === "skipped");
+    const repo = a.repo || "tinfoilsh/confidential-model-router";
+    return {
+      ok, name, route,
+      lead: `${name} answered on Tinfoil. Before sending, Discreto checked Tinfoil's router enclave. The router checks the model's enclave before forwarding, and that enclave checks its NVIDIA GPUs at boot.`,
+      key: ["Router enclave fingerprint", a.fingerprint],
+      rows: [
+        ["text", "The GPU check is chained to the model enclave's CPU attestation: if a GPU isn't in confidential computing mode, the enclave never starts, and the router only forwards to enclaves whose measurement matches their signed release. Discreto sees the model enclave's name, not its attestation."],
+        ["Model", name],
+        ["Served by", a.served_by],
+        ["GPU", "NVIDIA, checked at boot by the model enclave (per Tinfoil)"],
+        ["Router", a.router],
+        ["Router hardware", a.platform],
+        ["Router code", a.release ? `${repo} ${a.release}` : repo,
+          a.release ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(a.release)}` : `https://github.com/${repo}`],
+        ["Checked", atTime(a.verified_at)],
+        ["Checked by", a.verifier ? `Tinfoil SDK ${a.verifier}, inside Discreto` : ""],
+        ["How it chains", "Tinfoil's attestation docs", "https://docs.tinfoil.sh/verification/attestation-architecture"],
+      ],
+    };
+  }
+  if (route === "venice") {
+    return {
+      ok: Boolean(call.attestation), name, route,
+      lead: `${name} answered on Venice, encrypted end to end. Discreto checked Venice's Intel TDX quote and that the model's key was made in that enclave. Discreto doesn't check the NVIDIA GPU evidence on this route.`,
+      key: ["Model key binding", a.key_binding],
+      rows: [
+        ["Model", name],
+        ["Hardware", a.tee_provider ? `Intel TDX (${a.tee_provider})` : "Intel TDX"],
+        ["GPU", "NVIDIA evidence not checked by Discreto"],
+        ["TCB status", a.tcb_status],
+        ["Bound to this request", a.nonce_bound ? "Yes" : a.nonce_bound === false ? "No" : ""],
+        ...Object.entries(a.measurements || {}).slice(0, 6).map(([k, v]) => [k.toUpperCase(), String(v)]),
+        ["Checked", atTime(a.checked_at)],
+      ],
+    };
+  }
+  const ident = Object.entries(a).filter(([k, v]) => typeof v === "string" && !["provider", "host", "keyset_digest", "tcb_status"].includes(k)).slice(0, 6);
+  return {
+    ok: Boolean(call.attestation), name, route,
+    lead: `${name} answered on Phala. Discreto checked the gateway's Intel TDX quote and pinned code. The gateway checks the NVIDIA GPU host and signs a receipt saying so, which Discreto checks.`,
+    key: ["Gateway keyset digest", a.keyset_digest],
+    rows: [
+      ["Model", name],
+      ["Gateway", a.host],
+      ["Hardware", "Intel TDX"],
+      ["GPU", "NVIDIA, checked by Phala's gateway"],
+      ["TCB status", a.tcb_status],
+      ["Bound to this request", a.nonce_bound ? "Yes" : a.nonce_bound === false ? "No" : ""],
+      ...ident,
+      ["Checked", atTime(a.checked_at)],
+    ],
+  };
+}
+
+function modelSection() {
+  const calls = (lastCalls || []).filter((c) => c.role !== "worker");
+  const call = [...calls].reverse().find((c) => !c.error) || [...calls].reverse()[0];
+  const sec = el("details", null, "vd-sec");
+  sec.open = true;
+  const sum = el("summary");
+  sum.append(el("span", "Model is attested", "vd-sec-t"));
+  sec.append(sum);
+  if (!call) {
+    sum.append(el("span", "·", "vd-mark"));
+    sec.append(el("p", "Send a message, and the model that answers it shows here with how it was checked.", "vd-lead"));
+    return sec;
+  }
+  if (call.error) {
+    sec.classList.add("failed");
+    sum.append(el("span", "✗", "vd-mark"));
+    sec.append(el("p", `${modelById(call.model)?.label || call.model} failed: ${call.error}`, "vd-err"));
+    return sec;
+  }
+  const f = modelFacts(call);
+  sec.classList.add(f.ok ? "success" : "pending");
+  sum.append(el("span", f.ok ? "✓" : "·", "vd-mark"));
+  sec.append(el("p", f.lead, "vd-lead"));
+  if (f.key[1]) {
+    const card = el("div", null, "vd-key");
+    const head = el("div", null, "vd-key-h");
+    head.append(el("span", f.key[0]));
+    if (f.ok) head.append(el("span", "Attested ✓", "vd-badge"));
+    card.append(head, el("div", f.key[1], "vd-key-v"));
+    sec.append(card);
+  }
+  const rows = f.rows.filter(([, v]) => v);
+  if (rows.length) {
+    const more = el("details", null, "vd-more");
+    const ms = el("summary", "Show additional info");
+    more.addEventListener("toggle", () => { ms.textContent = more.open ? "Hide additional info" : "Show additional info"; });
+    more.append(ms);
+    const list = el("dl", null, "vd-facts");
+    for (const [k, v, href] of rows) {
+      if (k === "text") more.append(el("p", v, "meta"));
+      else factRow(list, k, v, href);
+    }
+    more.append(list);
+    sec.append(more);
+  }
+  return sec;
+}
+
 function factRow(list, k, v, href) {
   if (!v) return;
   list.append(el("dt", k));
@@ -2478,6 +2606,7 @@ function renderVerify() {
   if (platformName(doc)) banner.append(el("p", `Hardware attested by: ${platformName(doc)}`, "vd-hw"));
   body.append(banner, privacyExplainer());
   for (const g of VERIFY_GROUPS) body.append(verifySection(g, doc));
+  body.append(modelSection());
   const facts = el("dl", null, "vd-facts vd-run");
   factRow(facts, "Checked", doc.verifiedAt ? new Date(doc.verifiedAt).toLocaleString() : "");
   if (doc.verifier && doc.verifier.version) factRow(facts, "Checked by", `Tinfoil verifier ${doc.verifier.version}, running in this page`);
