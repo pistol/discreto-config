@@ -14,7 +14,7 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.62";
+const PAGE_VERSION = "0.0.63";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -343,6 +343,7 @@ function setCount(id, n, title) {
   b.hidden = !n;
   if (b.classList.contains("dot")) b.textContent = "";
   else b.textContent = n > 99 ? "99+" : String(n || "");
+  b.classList.toggle("word", typeof n === "string" && !/^\d+$/.test(n));
   b.title = title || "";
 }
 function paintBadges() {

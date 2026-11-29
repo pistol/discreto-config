@@ -8,7 +8,7 @@
   --line: hsl(220 13% 91%); --accent: hsl(34.84 55.36% 78.04%); --accent-fg: hsl(193 80.4% 10%);
   --link: hsl(180 100% 13.3%); --bg: var(--canvas);
   --ok: #1a7f37; --bad: #b42318; --badge-bg: hsl(214 60% 92%); --badge-fg: hsl(214 60% 35%);
-  --grid: hsl(221 14% 34% / .05);
+  --grid: hsl(221 14% 34% / .05); --grid-spot: hsl(221 14% 34% / .08);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -16,10 +16,11 @@
     --fg: hsl(0 0% 98%); --fg2: hsl(218 10.6% 85%); --muted: hsl(218 10.6% 72%);
     --line: hsl(240 3.7% 26%); --link: hsl(257 32% 70%);
     --ok: #4ac26b; --bad: #f47067; --badge-bg: hsl(214 40% 22%); --badge-fg: hsl(214 80% 80%);
-    --grid: hsl(0 0% 100% / .035);
+    --grid: hsl(0 0% 100% / .035); --grid-spot: hsl(0 0% 100% / .055);
   }
 }
 * { box-sizing: border-box; }
+html { background: var(--canvas); }
 body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--fg); background: var(--canvas); padding: calc(env(safe-area-inset-top) + 12px) calc(env(safe-area-inset-right) + 12px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 12px); }
 header { display: flex; justify-content: flex-end; gap: 8px; align-items: center; padding: 8px 0; }
 .badge { font-size: 13px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); }
@@ -189,10 +190,13 @@ ul.plan-list { list-style: none; padding-left: 0; }
 
 /* Chat, after Tinfoil Chat */
 #tab-chat { display: flex; flex-direction: column; min-height: calc(100dvh - 24px); padding: 0 12px; }
-/* The grid covers the whole window behind the chat, whatever its size. */
+/* A spotlight grid behind the chat: it shows around the greeting and fades to the plain
+   page color toward every edge, so lists stay clean and the edges meet Safari's bars. */
 #tab-chat:not([hidden])::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
-  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: 24px 24px; }
+  background-image: linear-gradient(var(--grid-spot) 1px, transparent 1px), linear-gradient(90deg, var(--grid-spot) 1px, transparent 1px);
+  background-size: 26px 26px;
+  -webkit-mask-image: radial-gradient(ellipse 90% 55% at 50% 35%, #000 20%, transparent 75%);
+  mask-image: radial-gradient(ellipse 90% 55% at 50% 35%, #000 20%, transparent 75%); }
 #tab-chat[hidden] { display: none; }
 .chat-empty { display: none; flex-direction: column; align-items: center; gap: 0; }
 #tab-chat.is-empty .chat-empty { display: flex; }
@@ -430,23 +434,57 @@ details.more summary { cursor: pointer; font-size: 14px; color: var(--muted, inh
     flex-direction: row; justify-content: space-around; align-items: stretch; height: auto;
     padding: 4px calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 4px) calc(env(safe-area-inset-left) + 6px);
     border: 0; border-top: 1px solid var(--line); border-radius: 0;
-    background: color-mix(in srgb, var(--raised) 86%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+    /* Solid, flush to the bottom and full width: Safari 26 tints its own bottom toolbar from a
+       fixed element like this, so the bar's color runs edge to edge under it. A see-through or
+       blurred background is ignored and leaves Safari's toolbar in another color. */
+    background-color: var(--raised); }
   .phone-tabs .rail button { flex: 1; width: auto; min-width: 44px; height: 50px; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 3px; }
   .phone-tabs .rail button.active { background: transparent; color: var(--accent); }
   .phone-tabs .rail button.active .ico { stroke-width: 2.2; }
   .phone-tabs .rail-label { position: static; width: auto; height: auto; overflow: visible; clip: auto; font-size: 10px; line-height: 1; }
-  .phone-tabs .rail .count { top: 1px; right: calc(50% - 24px); }
   .phone-tabs body { padding-bottom: calc(env(safe-area-inset-bottom) + 70px); }
   .phone-tabs .composer-wrap { bottom: calc(env(safe-area-inset-bottom) + 59px); padding-bottom: 8px; }
   .phone-tabs.typing .rail { display: none; }
   .phone-tabs.typing body { padding-bottom: calc(env(safe-area-inset-bottom) + 12px); }
   .phone-tabs.typing .composer-wrap { bottom: 0; padding-bottom: calc(env(safe-area-inset-bottom) + 12px); }
-  .phone-top { position: sticky; top: 0; z-index: 20; display: flex; justify-content: space-between; align-items: center;
-    margin: -12px -12px 4px; padding: 2px 6px; background: color-mix(in srgb, var(--canvas) 82%, transparent);
-    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  /* The shield and pause float over the page as two small glass buttons, so the
+     background runs all the way up behind them. */
+  .phone-top { position: fixed; top: 0; left: 0; right: 0; z-index: 20; display: flex; justify-content: space-between;
+    align-items: center; pointer-events: none;
+    padding: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 14px) 0 calc(env(safe-area-inset-left) + 14px); }
+  .phone-top button { pointer-events: auto; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--raised) 72%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+  .phone-top button:hover { background: color-mix(in srgb, var(--raised) 72%, transparent); }
   .phone-top button.rail-verify { margin: 0; }
+  .phone-top .rail-verify svg { width: 22px; height: 22px; }
+  .phone-top .rail-dot { display: none; }
+  .phone-top button.rail-pause { color: var(--fg2); }
+  .phone-top .rail-pause .ico { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+  .phone-tabs body { padding-top: calc(env(safe-area-inset-top) + 56px); }
+
+  /* The chat box sits at the bottom, just above the tabs, on the home screen too, with the
+     greeting in the space above it and the suggestions right over the box. */
+  .phone-tabs #tab-chat { min-height: calc(100dvh - env(safe-area-inset-top) - 56px - env(safe-area-inset-bottom) - 70px); }
+  .phone-tabs #tab-chat.is-empty .chat-empty { order: 1; flex: 1; justify-content: center; }
+  .phone-tabs #tab-chat.is-empty .greeting { margin: 0 0 8vh; }
+  .phone-tabs #tab-chat.is-empty .chat-head { order: 2; }
+  .phone-tabs #tab-chat.is-empty .decisions { order: 3; margin-top: 0; }
+  .phone-tabs #tab-chat.is-empty .composer-wrap { order: 9; position: sticky; margin-top: auto; }
+  .phone-tabs .composer-wrap { display: flex; flex-direction: column; }
+  .phone-tabs #tab-chat.is-empty .composer-wrap { background: none; }
+  .phone-tabs .suggestions { order: -1; margin: 0 -12px 10px; }
+  .phone-tabs.typing #tab-chat { min-height: calc(100dvh - env(safe-area-inset-top) - 56px - env(safe-area-inset-bottom) - 12px); }
 }
+
+/* Tab badges: a small count on the icon's corner, cut out from the bar, and a plain dot
+   for news without a number (the Log's "new"). */
+.count { min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; }
+.count.word { font-size: 0; min-width: 8px; width: 8px; height: 8px; padding: 0; background: #3b82f6; }
+.rail .count { box-shadow: 0 0 0 2px var(--raised); }
+.phone-tabs .rail .count { top: 3px; right: auto; left: calc(50% + 5px); }
+.phone-tabs .rail .count.word { top: 6px; left: calc(50% + 8px); }
+
 
 /* In the iPhone app its own tab bar opens the tabs, so the rail keeps only the
    shield and pause, as a slim bar under the status bar. */
