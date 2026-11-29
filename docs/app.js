@@ -276,13 +276,18 @@ $("start-form").addEventListener("submit", async (e) => {
   let gh = localStorage.getItem(GITHUB_KEY) || githubMem || $("gh-token").value.trim();
   // One Touch ID here opens every key: the GitHub token to start Discreto, then the
   // access token and storage key to sign in and unlock once it's up.
-  if (hasVault() && !startSecrets) {
+  if (hasVault() && !startSecrets && !gh) {
     try {
       const v = await openVault();
       vaultUpdate = v.update;
       startSecrets = v.secrets;
       githubMem = gh = gh || v.secrets.githubToken || "";
-    } catch (err) { $("gh-token").hidden = false; msg.textContent = `${BIO} didn't open the saved keys: ${err.message}`; return; }
+    } catch (err) {
+      // A token typed here still starts Discreto; only an empty box stops at the error.
+      $("gh-token").hidden = false;
+      msg.textContent = `${BIO} didn't open the keys saved on this device. Enter the GitHub token to start Discreto. (${err.message})`;
+      return;
+    }
     if (!gh) { $("gh-token").hidden = false; msg.textContent = `No GitHub token is saved with ${BIO} yet. Enter one once.`; return; }
   }
   if (!gh) { msg.textContent = "Enter a GitHub token first."; return; }
