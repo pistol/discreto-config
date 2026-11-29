@@ -10,6 +10,11 @@
 // the device it is used on, and Discreto itself never sees it.
 
 const VAULT_KEY = "discreto.vault";
+// Set when this device took its vault from the config repo rather than making it here.
+const ADOPTED = "discreto.vaultAdopted";
+const HOST = /^[a-z0-9.-]{1,253}$/;
+// A passkey works only on the site it was made on, so each vault names that site.
+const here = () => (globalThis.location && globalThis.location.hostname) || "";
 export const VAULT_FILE = "discreto-vault.json";
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -23,10 +28,12 @@ export function hasVault() {
 
 export function forgetVault() {
   localStorage.removeItem(VAULT_KEY);
+  localStorage.removeItem(ADOPTED);
 }
 
-// Only the four fields the vault needs, each plain base64 of a sane size, so a file
-// from the config repo can't put anything else into this page's storage.
+// Only the four fields the vault needs, each plain base64 of a sane size, plus the
+// site it was made on, so a file from the config repo can't put anything else into
+// this page's storage.
 function clean(v) {
   if (!v || v.v !== 1) return null;
   const out = { v: 1 };
@@ -34,7 +41,19 @@ function clean(v) {
     if (typeof v[k] !== "string" || !v[k] || v[k].length > 16384 || !/^[A-Za-z0-9+/]+={0,2}$/.test(v[k])) return null;
     out[k] = v[k];
   }
+  if (v.host !== undefined) {
+    if (typeof v.host !== "string" || !HOST.test(v.host)) return null;
+    out.host = v.host;
+  }
   return out;
+}
+
+const same = (a, b) => Boolean(a && b) && ["cred", "salt", "iv", "ct"].every((k) => a[k] === b[k]);
+
+// A published vault this site's passkey can open: one made here, or an older one
+// without a site, which was made on the github.io address.
+function opensHere(v) {
+  return v.host ? v.host === here() : here().endsWith(".github.io");
 }
 
 function localVault() {
@@ -63,19 +82,24 @@ export async function publishedVault(configRepo) {
   }
 }
 
-// On a device with nothing saved yet, keep the published copy, so Touch ID or Face ID
-// with the synced passkey opens it. Returns true when it was adopted.
+// Keep the published copy, so Touch ID or Face ID with the synced passkey opens it.
+// A device with nothing saved takes it. So does one whose vault also came from the
+// config repo (or names no site, so may have), when a newer copy for this site is
+// published: the passkey that copy needs is the one iCloud Keychain syncs now.
+// A vault made on this device stays. Returns true when it was adopted.
 export function adoptVault(published) {
   const v = clean(published);
-  if (!v || hasVault()) return false;
+  if (!v || !opensHere(v)) return false;
+  const mine = localVault();
+  if (mine && (same(mine, v) || (mine.host && !localStorage.getItem(ADOPTED)))) return false;
   localStorage.setItem(VAULT_KEY, JSON.stringify(v));
+  localStorage.setItem(ADOPTED, "1");
   return true;
 }
 
 // Whether the published copy is exactly the one saved in this browser.
 export function publishedIsCurrent(published) {
-  const a = localVault(), b = clean(published);
-  return Boolean(a && b) && ["cred", "salt", "iv", "ct"].every((k) => a[k] === b[k]);
+  return same(localVault(), clean(published));
 }
 
 export async function passkeysAvailable() {
@@ -132,13 +156,16 @@ export async function createVault(secrets) {
   const credId = new Uint8Array(made.rawId);
   const prf = ext.results && ext.results.first ? ext.results.first : await prfFrom(credId, salt);
   await seal(credId, salt, prf, secrets);
+  localStorage.removeItem(ADOPTED);
 }
 
 async function seal(credId, salt, prf, secrets) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await aesKey(prf, salt);
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(secrets)));
-  localStorage.setItem(VAULT_KEY, JSON.stringify({ v: 1, cred: b64(credId), salt: b64(salt), iv: b64(iv), ct: b64(ct) }));
+  const v = { v: 1, cred: b64(credId), salt: b64(salt), iv: b64(iv), ct: b64(ct) };
+  if (HOST.test(here())) v.host = here();
+  localStorage.setItem(VAULT_KEY, JSON.stringify(v));
 }
 
 // Touch ID, then the saved secrets: { token, storageKey, githubToken }.
@@ -150,6 +177,8 @@ export async function openVault() {
   const key = await aesKey(prf, salt);
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(v.iv) }, key, unb64(v.ct));
   let secrets = JSON.parse(dec.decode(pt));
+  // It opened, so its passkey works on this site: say so, for other devices.
+  if (!v.host && HOST.test(here())) localStorage.setItem(VAULT_KEY, JSON.stringify({ ...v, host: here() }));
   // Each update builds on the last one, so saving the storage key later in the same
   // page can't drop a GitHub token saved a moment earlier.
   // Nothing is re-encrypted when nothing changed, so the copy in the config repo

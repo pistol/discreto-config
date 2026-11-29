@@ -60,9 +60,19 @@
     <div class="content">
     <section id="passkey-offer" hidden>
       <p>Sign in with Touch ID next time? Your access token and storage key get locked with a passkey on this device, and the plain copies are removed from this browser.</p>
+      <input id="passkey-gh" type="password" autocomplete="off" placeholder="GitHub token, so your other devices get Face ID too" hidden>
       <button type="button" id="passkey-save" class="primary">Use Touch ID</button>
       <button type="button" id="passkey-later" class="link">Not now</button>
       <p id="passkey-msg" class="meta"></p>
+    </section>
+    <section id="github-offer" hidden>
+      <p id="github-offer-text"></p>
+      <form id="github-form">
+        <input id="github-token-add" type="password" autocomplete="off" placeholder="GitHub token">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="github-later" class="link">Not now</button>
+      </form>
+      <p id="github-msg" class="meta"></p>
     </section>
     <section id="storage" hidden>
       <div id="storage-bio" class="unlock" hidden>
@@ -173,6 +183,6 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=43"></script>
+  <script type="module" src="app.js?v=45"></script>
 </body>
 </html>

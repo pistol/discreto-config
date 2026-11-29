@@ -7,7 +7,7 @@
 import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=3"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
-import { hasVault, createVault, openVault, forgetVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=3";
+import { hasVault, createVault, openVault, forgetVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=4";
 
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = "discreto_token";
@@ -164,6 +164,7 @@ async function start() {
   await checkStorage();
   showTab(tabFromHash());
   offerPasskey();
+  offerGithub();
   saveVault();
   loadHeader();
   loadModels();
@@ -575,11 +576,34 @@ $("login-forget").addEventListener("click", () => {
 async function offerPasskey() {
   const box = $("passkey-offer");
   if (hasVault() || localStorage.getItem("discreto.passkeyDeclined") || !(await passkeysAvailable())) return;
+  // The one setup should also reach other devices, which takes the GitHub token.
+  $("passkey-gh").placeholder = `GitHub token, so your other devices get ${BIO} too`;
+  $("passkey-gh").hidden = Boolean(githubMem || localStorage.getItem(GITHUB_KEY));
   box.hidden = false;
+}
+
+// Whether GitHub accepts this token for saving the keys for other devices; an error line or "".
+async function checkGithubToken(gh) {
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${START_REPO}/actions/workflows/save-vault.yml`,
+      { headers: { Authorization: `Bearer ${gh}`, Accept: "application/vnd.github+json" } });
+  } catch (err) { return `Couldn't reach GitHub: ${err.message}`; }
+  if (res.ok) return "";
+  return res.status === 401
+    ? "GitHub didn't accept this token (401). It may be mistyped, expired or revoked."
+    : `GitHub can't see ${START_REPO} with this token (${res.status}). It needs Actions read and write on ${START_REPO}.`;
 }
 
 $("passkey-save").addEventListener("click", async () => {
   const msg = $("passkey-msg");
+  const typed = $("passkey-gh").hidden ? "" : $("passkey-gh").value.trim();
+  if (typed) {
+    msg.textContent = "Checking the GitHub token...";
+    const bad = await checkGithubToken(typed);
+    if (bad) { msg.textContent = bad; return; }
+    githubMem = typed;
+  }
   msg.textContent = `Follow the ${BIO} prompt...`;
   try {
     await createVault({
@@ -600,8 +624,10 @@ $("passkey-save").addEventListener("click", async () => {
   localStorage.removeItem(GITHUB_KEY);
   sessionStorage.setItem(TOKEN_KEY, token);
   $("passkey-offer").hidden = true;
+  $("passkey-gh").value = "";
   showToast(`Saved. Next time, sign in with ${BIO}.`);
   saveVault();
+  offerGithub();
 });
 
 // Other devices: the vault is only ciphertext that the synced passkey opens, so it is
@@ -633,6 +659,41 @@ async function saveVault() {
     console.warn(`Saving the encrypted keys for other devices failed: ${err.message}`);
   }
 }
+
+// Other devices get the keys only once this one saves them to the config repo, which
+// takes the GitHub token. While Discreto is running nothing else asks for it, so a
+// passkey set up then has none: ask for it once.
+const GITHUB_DECLINED = "discreto.githubDeclined";
+function offerGithub() {
+  if (!hasVault() || githubMem || localStorage.getItem(GITHUB_KEY) || localStorage.getItem(GITHUB_DECLINED)) return;
+  $("github-offer-text").textContent = `Add your GitHub token once, so your other devices can unlock with ${BIO} and you can start Discreto from here when it's stopped. It's locked with ${BIO} like your other keys.`;
+  $("github-offer").hidden = false;
+}
+
+$("github-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("github-msg");
+  const gh = $("github-token-add").value.trim();
+  if (!gh) { msg.textContent = "Paste the token first."; return; }
+  msg.textContent = "Checking the token with GitHub...";
+  const bad = await checkGithubToken(gh);
+  if (bad) { msg.textContent = bad; return; }
+  try {
+    if (!vaultUpdate) vaultUpdate = (await openVault()).update;
+    await vaultUpdate({ githubToken: gh });
+  } catch (err) { msg.textContent = `Not saved: ${err.message}`; return; }
+  githubMem = gh;
+  $("github-token-add").value = "";
+  $("github-offer").hidden = true;
+  localStorage.removeItem(VAULT_SAVED);
+  showToast(`Saved. Your other devices can unlock with ${BIO} in a few minutes.`);
+  saveVault();
+});
+
+$("github-later").addEventListener("click", () => {
+  localStorage.setItem(GITHUB_DECLINED, "1");
+  $("github-offer").hidden = true;
+});
 
 $("passkey-later").addEventListener("click", () => {
   localStorage.setItem("discreto.passkeyDeclined", "1");
@@ -2161,7 +2222,8 @@ $("verify-dialog").addEventListener("click", (e) => { if (e.target === $("verify
   // A new device picks up the encrypted keys from the config repo; Touch ID or
   // Face ID with the synced passkey opens them.
   // "Forget" on this device also stops that, until keys are saved here again.
-  if (!hasVault() && !localStorage.getItem(SKIP_PUBLISHED)) adoptVault(await publishedVault(CONFIG_REPO));
+  // A device whose keys also came from there follows a newer copy made for this site.
+  if (!localStorage.getItem(SKIP_PUBLISHED)) adoptVault(await publishedVault(CONFIG_REPO));
   if (!(await isUp())) { showStopped(); return; }
   if (!(await verify())) return;
   for (const b of document.querySelectorAll("button.bio")) b.textContent = `Unlock with ${BIO}`;
