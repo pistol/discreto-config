@@ -863,6 +863,7 @@ function renderTrigger() {
   if (model === "auto") label = `Auto · ${offer.auto_levels.find((l) => l.id === effort)?.label || ""}`;
   else if (model) label = (modelById(model)?.label || model) + (effort ? ` · ${EFFORT_WORDS[effort] || effort}` : "");
   $("model-trigger-label").textContent = label;
+  renderContext();
 }
 
 function modelIcon(m) {
@@ -1050,9 +1051,11 @@ function usageLine(u) {
   return parts.join(" · ");
 }
 
-function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "" } = {}) {
+function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null } = {}) {
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
-  if (who === "assistant" && thinking) {
+  if (who === "assistant" && trace?.length) {
+    div.append(stepsBlock(trace, { ms: usage?.ms || 0 }).node);
+  } else if (who === "assistant" && thinking) {
     const d = el("details", null, "thought");
     d.append(el("summary", usage?.ms ? `Thought for ${Math.max(1, Math.round(usage.ms / 1000))}s` : "Thought process"), el("div", thinking, "thought-body"));
     div.append(d);
@@ -1071,23 +1074,142 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
   syncEmpty();
 }
 
+// Steps: what the model thought and which tools it used, live while a turn runs and
+// folded away under each reply afterwards.
+
+const STEP_TOOLS = {
+  "mail.search": ["Searched your mail", "Search your mail"],
+  "mail.read": ["Read an email", "Read an email"],
+  "mail.stats": ["Counted your mail", "Count your mail"],
+  "mail.scan": ["Scanned your mailbox", "Scan your mailbox"],
+  "gmail.count": ["Counted messages in Gmail", "Count messages in Gmail"],
+  "gmail.archive": ["Archived in Gmail", "Archive in Gmail"],
+  "gmail.label": ["Labeled in Gmail", "Label in Gmail"],
+  "gmail.filter": ["Made a Gmail filter", "Make a Gmail filter"],
+  "gmail.trash": ["Moved mail to the trash", "Move mail to the trash"],
+  "gmail.filters": ["Listed your Gmail filters", "List your Gmail filters"],
+  "gmail.filter_delete": ["Deleted a Gmail filter", "Delete a Gmail filter"],
+  "gmail.apply_filter": ["Applied a Gmail filter", "Apply a Gmail filter"],
+  "approvals.list": ["Checked what waits for approval", "Check approvals"],
+  "plan.add_option": ["Added an option to a decision", "Add an option to a decision"],
+  "calendar.list": ["Checked your calendar", "Check your calendar"],
+  "memory.read": ["Read what it remembers", "Read memory"],
+  "memory.write": ["Remembered something", "Remember something"],
+};
+
+function toolLine(e) {
+  const [done, todo] = STEP_TOOLS[e.tool] || [`Used ${e.tool}`, `Use ${e.tool}`];
+  if (e.status === "pending") return [`${todo}: waiting for your approval`, "wait"];
+  if (e.status === "denied") return [`${todo}: not allowed`, "bad"];
+  if (e.status === "error") return [`${todo}: failed`, "bad"];
+  return [done, "ok"];
+}
+
+const secs = (ms) => `${Math.max(1, Math.round(ms / 1000))}s`;
+
+function stepRow(e) {
+  const row = el("div", null, `step step-${e.kind}`);
+  if (e.kind === "thought") {
+    row.append(el("div", e.ms ? `Thought for ${secs(e.ms)}` : "Thought", "step-k"));
+    const text = el("div", e.text, "step-text");
+    row.append(text);
+    if (e.text.length > 360 || e.text.split("\n").length > 5) {
+      text.classList.add("clamped");
+      row.append(button("Show more", (ev) => {
+        const open = text.classList.toggle("clamped");
+        ev.target.textContent = open ? "Show more" : "Show less";
+      }, "link step-more"));
+    }
+  } else {
+    const [line, tone] = toolLine(e);
+    row.classList.add(tone);
+    row.append(el("span", tone === "ok" ? "✓" : tone === "wait" ? "…" : "✗", "step-mark"), el("span", line, "step-k"));
+  }
+  return row;
+}
+
+// A steps block. Live, it opens and grows as steps arrive; finish() folds it under a
+// "Worked for" line. Steps never change once shown, so new ones are only appended.
+function stepsBlock(trace, { live = false, ms = 0 } = {}) {
+  const node = el("div", null, "steps");
+  const head = el("button", null, "steps-head");
+  head.type = "button";
+  const label = el("span");
+  head.append(label, el("span", "›", "steps-chev"));
+  const body = el("div", null, "steps-body");
+  node.append(head, body);
+  let shown = 0;
+  const t0 = Date.now();
+  head.addEventListener("click", () => node.classList.toggle("open"));
+  const add = (list) => { for (; shown < list.length; shown++) body.append(stepRow(list[shown])); };
+  const finish = (list, took) => {
+    add(list);
+    const n = list.length;
+    label.textContent = `Worked for ${secs(took || Date.now() - t0)} · ${n} step${n === 1 ? "" : "s"}`;
+    const done = el("div", null, "step step-done ok");
+    done.append(el("span", "✓", "step-mark"), el("span", "Done", "step-k"));
+    body.append(done);
+    node.classList.remove("open", "live");
+  };
+  if (live) {
+    node.classList.add("open", "live");
+    const tick = () => {
+      if (!node.classList.contains("live")) return;
+      const s = Math.round((Date.now() - t0) / 1000);
+      label.textContent = s < 4 ? "Thinking..." : `Working, ${s}s`;
+      setTimeout(tick, 1000);
+    };
+    tick();
+    add(trace);
+  } else finish(trace, ms);
+  return { node, add, finish };
+}
+
+// The context meter beside Send: how much of the model's context window the last reply used.
+let lastContext = null; // { tokens, model }
+
+function contextFrom(rawUsage) {
+  const calls = rawUsage?.calls || [];
+  const last = [...calls].reverse().find((c) => c.tokens_in != null);
+  return last ? { tokens: (last.tokens_in || 0) + (last.tokens_out || 0), model: last.model } : null;
+}
+
+function renderContext() {
+  const box = $("ctx-meter");
+  if (!box) return;
+  if (!lastContext) { box.hidden = true; return; }
+  const ran = modelById(lastContext.model);
+  const picked = modelById(currentPick().model);
+  const size = picked?.context || ran?.context || 0;
+  const used = lastContext.tokens;
+  const pct = size ? Math.min(100, (used / size) * 100) : 0;
+  const tip = size
+    ? `${pct.toFixed(pct < 10 ? 1 : 0)}% · ${fmtTokens(used)} / ${fmtTokens(size)} context used`
+    : `${fmtTokens(used)} tokens of context used`;
+  box.hidden = false;
+  box.title = tip;
+  box.setAttribute("aria-label", tip);
+  $("ctx-tip").textContent = tip;
+  const circ = 2 * Math.PI * 8;
+  const arc = $("ctx-arc");
+  arc.setAttribute("stroke-dasharray", `${(pct / 100) * circ} ${circ}`);
+  box.classList.toggle("warn", pct >= 80);
+}
+
+function setContext(rawUsage) {
+  lastContext = contextFrom(rawUsage) || lastContext;
+  renderContext();
+}
+
 function syncEmpty() {
   const empty = !$("messages").children.length;
   $("tab-chat").classList.toggle("is-empty", empty);
 }
 
+// The live steps block shows the timer now, so this only holds Send while a turn runs.
 function setThinking(on) {
-  $("thinking").hidden = !on;
+  $("thinking").hidden = true;
   $("chat-send").disabled = on;
-  if (!on) return;
-  const t0 = Date.now();
-  const tick = () => {
-    if ($("thinking").hidden) return;
-    const s = Math.round((Date.now() - t0) / 1000);
-    $("thinking-text").textContent = s < 4 ? "Thinking..." : `Working on it, ${s}s (reading mail can take a while)`;
-    setTimeout(tick, 1000);
-  };
-  tick();
 }
 
 function summarizeUsage(out) {
@@ -1099,14 +1221,51 @@ function summarizeUsage(out) {
     cost: typeof out.cost_usd === "number" ? out.cost_usd : null };
 }
 
+function newTurnId() {
+  const b = new Uint8Array(12);
+  crypto.getRandomValues(b);
+  return "t" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// While a turn runs, ask for its steps every second and add the new ones to the live block.
+function followTurn(turn, steps) {
+  let stop = false;
+  let lastAt = 0;
+  (async function poll() {
+    while (!stop) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (stop) break;
+      try {
+        const live = await api(`/api/chat/live?turn=${encodeURIComponent(turn)}`);
+        if (stop) break;
+        if (live.trace?.length > lastAt) {
+          lastAt = live.trace.length;
+          steps.add(live.trace);
+          steps.node.scrollIntoView({ block: "end" });
+        }
+      } catch { break; } // an older Discreto without live steps: the block just keeps its timer
+    }
+  })();
+  return () => { stop = true; };
+}
+
 async function sendChat(message) {
   addMessage("user", message);
   setThinking(true);
   const { model, effort } = currentPick();
   const gen = chatGen;
+  const turn = newTurnId();
+  const pendingMsg = el("div", null, "msg assistant pending");
+  const steps = stepsBlock([], { live: true });
+  pendingMsg.append(steps.node);
+  $("messages").append(pendingMsg);
+  pendingMsg.scrollIntoView({ block: "end" });
+  const unfollow = followTurn(turn, steps);
   try {
     const out = await api("/api/chat", { method: "POST",
-      body: { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort } });
+      body: { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn } });
+    unfollow();
+    pendingMsg.remove();
     if (gen !== chatGen) return; // switched to another conversation while this one was answering
     chatId = out.chat_id;
     chatTitle = out.title || chatTitle;
@@ -1114,10 +1273,14 @@ async function sendChat(message) {
     saveChat();
     showChatHead();
     const n = (out.pending_approvals || []).length;
-    addMessage("assistant", out.reply || "(no reply)", { approvals: n, usage: summarizeUsage(out), thinking: out.thinking || "" });
+    addMessage("assistant", out.reply || "(no reply)", { approvals: n, usage: summarizeUsage(out),
+      thinking: out.thinking || "", trace: out.trace || null });
+    setContext(out.usage);
     if (n) refreshBadges();
     loadDecisions();
   } catch (err) {
+    unfollow();
+    pendingMsg.remove();
     if (gen === chatGen) addMessage("assistant", err.message, { cls: "error" });
   } finally {
     if (gen === chatGen) setThinking(false);
@@ -1140,6 +1303,8 @@ let chatGen = 0;         // bumps on every switch, so a late reply never lands i
 
 function clearChat() {
   chatGen++;
+  lastContext = null;
+  renderContext();
   $("messages").replaceChildren();
   setThinking(false);
   syncEmpty();
@@ -1154,7 +1319,7 @@ function startChat(about = null) {
   clearChat();
   greet();
   showChatHead();
-  $("chat-input").placeholder = about ? "Ask about this, or ask for a change" : "How can I help you today?";
+  $("chat-input").placeholder = about ? "Ask about this, or ask for a change" : "Ask anything privately...";
   loadDecisions();
   closeChatsMenu();
   showTab("chat");
@@ -1178,9 +1343,11 @@ async function openChat(id) {
   clearChat();
   for (const m of chat.messages || []) {
     const usage = m.usage ? summarizeUsage({ usage: m.usage, cost_usd: m.cost_usd }) : null;
-    addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "" });
+    addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
+      trace: m.trace || null });
+    if (m.who === "assistant" && m.usage) setContext(m.usage);
   }
-  $("chat-input").placeholder = currentAbout ? "Ask about this, or ask for a change" : "How can I help you today?";
+  $("chat-input").placeholder = currentAbout ? "Ask about this, or ask for a change" : "Ask anything privately...";
   showChatHead();
   loadDecisions();
 }
@@ -2161,13 +2328,6 @@ $("pause").addEventListener("click", async () => {
 
 // Verification details: what the shield in the rail vouches for.
 
-const STEP_WORDS = {
-  fetchDigest: ["Found the published release", "The newest release of the config repo and its digest were fetched from GitHub."],
-  verifyCode: ["The release is signed by its build", "Sigstore shows the release was built by GitHub Actions from the config repo, and gives the code's expected measurement."],
-  verifyEnclave: ["The enclave is real confidential hardware", "The hardware's attestation report is signed by the chip maker's keys, so the machine is a genuine, isolated enclave."],
-  compareMeasurements: ["The enclave runs exactly that release", "The measurement the hardware reports matches the one the signed release expects."],
-  verifyCertificate: ["This connection ends inside the enclave", "The TLS and encryption keys you're talking to are the ones the attested enclave holds, so no one in between can read your traffic."],
-};
 
 function platformName(doc) {
   const t = (doc && doc.enclaveMeasurement && doc.enclaveMeasurement.measurement && doc.enclaveMeasurement.measurement.type) || "";
@@ -2187,9 +2347,122 @@ function paintVerify(stateName) {
   b.setAttribute("aria-label", label);
 }
 
-function short(x, n = 16) {
-  x = String(x || "");
-  return x.length > n * 2 ? `${x.slice(0, n)}...${x.slice(-8)}` : x;
+// How a chat stays private, end to end: what the checks below protect.
+const PRIVACY_POINTS = [
+  "Your messages go from this page straight into Discreto's enclave, over a connection whose keys this page checks against the hardware's attestation before it sends anything.",
+  "Inside, Discreto keeps your chats and memory on a disk only your storage key unlocks. Tinfoil and the cloud host can't see into the enclave.",
+  "Every model Discreto uses also runs in attested hardware: Tinfoil's models, Venice with end-to-end encryption, or Phala. Each reply names the model that ran.",
+  "Your mail itself still lives in Gmail. Discreto reads it from there and never sends it anywhere else.",
+];
+
+function privacyExplainer() {
+  const box = el("details", null, "vd-privacy");
+  box.open = !localStorage.getItem("discreto.privacySeen");
+  box.addEventListener("toggle", () => { if (!box.open) localStorage.setItem("discreto.privacySeen", "1"); });
+  box.append(el("summary", "How your chats stay private"));
+  const list = el("ul", null, "vd-points");
+  for (const p of PRIVACY_POINTS) list.append(el("li", p));
+  const flow = el("div", null, "vd-flow");
+  const node = (title, lines) => {
+    const n = el("div", null, "vd-node");
+    n.append(el("div", title, "vd-node-t"));
+    for (const l of lines) n.append(el("div", l, "meta"));
+    return n;
+  };
+  flow.append(
+    node("This page", ["Checks the attestation", "Encrypts to the enclave"]),
+    el("span", "⇄", "vd-arrow"),
+    node("Discreto enclave", ["Agent and mail tools", "Storage only your key opens"]),
+    el("span", "⇄", "vd-arrow"),
+    node("Model enclaves", ["Tinfoil, Venice, Phala", "Attested before each use"]),
+  );
+  box.append(list, flow);
+  return box;
+}
+
+// The checks the page ran, grouped the way they protect you. Each group is done when all
+// of its steps passed.
+const VERIFY_GROUPS = [
+  { title: "Runtime is isolated", steps: ["verifyEnclave", "compareMeasurements"], badge: "Attested",
+    lead: "Discreto runs inside genuine confidential hardware, and the code in it matches the signed release in your config repo.",
+    key: ["Enclave code fingerprint", (d) => d.enclaveFingerprint],
+    more: (d) => [
+      ["text", "The hardware sends a measurement signed by the chip maker's keys. It covers the enclave and the code running in it, and this page checked both."],
+      ["Hardware", platformName(d)],
+      ["Enclave endpoint", d.enclaveHost],
+      ["Measurement type", d.enclaveMeasurement?.measurement?.type],
+      ...((d.enclaveMeasurement?.measurement?.registers) || []).map((r, i) => [`Register ${i}`, r]),
+    ] },
+  { title: "Data is encrypted", steps: ["verifyCertificate"], badge: "Attested",
+    lead: "Your messages are encrypted to keys made inside the enclave, and this page checked those keys before sending anything.",
+    key: ["Enclave encryption key", (d) => d.hpkePublicKey || d.tlsPublicKey],
+    more: (d) => [
+      ["text", "The attestation names the keys the enclave holds. This page only talks to Discreto over a connection using those keys, so no one in between, Tinfoil or the cloud host included, can read your traffic."],
+      ["TLS key fingerprint", d.tlsPublicKey],
+      ["HPKE public key", d.hpkePublicKey],
+    ] },
+  { title: "Code is auditable", steps: ["fetchDigest", "verifyCode"], badge: "Verified",
+    lead: "The code comes from your config repo, built by GitHub Actions and recorded in the Sigstore transparency log.",
+    key: ["Source code fingerprint", (d) => d.codeFingerprint],
+    more: (d) => {
+      const repo = d.configRepo || CONFIG_REPO;
+      return [
+        ["text", "The config repo pins exactly what runs in the enclave. Sigstore shows the release was built from it by GitHub Actions, and gives the measurement the enclave must match."],
+        ["Config repo", repo, `https://github.com/${repo}`],
+        ["Release", d.releaseTag, d.releaseTag ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(d.releaseTag)}` : ""],
+        ["Release digest", d.releaseDigest],
+        ["Sigstore", d.releaseDigest ? "View on Sigstore" : "", d.releaseDigest ? `https://search.sigstore.dev/?hash=${encodeURIComponent(d.releaseDigest)}` : ""],
+      ];
+    } },
+];
+
+function factRow(list, k, v, href) {
+  if (!v) return;
+  list.append(el("dt", k));
+  const dd = el("dd");
+  if (href) {
+    const a = el("a", v);
+    a.href = href; a.target = "_blank"; a.rel = "noopener";
+    dd.append(a);
+  } else dd.append(el("span", v));
+  list.append(dd);
+}
+
+function verifySection(g, doc) {
+  const steps = doc.steps || {};
+  const states = g.steps.map((k) => (steps[k] && steps[k].status) || "pending");
+  const st = states.includes("failed") ? "failed" : states.every((x) => x === "success") ? "success" : "pending";
+  const sec = el("details", null, `vd-sec ${st}`);
+  sec.open = true;
+  const sum = el("summary");
+  sum.append(el("span", g.title, "vd-sec-t"), el("span", st === "success" ? "✓" : st === "failed" ? "✗" : "·", "vd-mark"));
+  sec.append(sum);
+  const err = g.steps.map((k) => steps[k]?.status === "failed" && steps[k].error).find(Boolean);
+  sec.append(el("p", err || g.lead, err ? "vd-err" : "vd-lead"));
+  const value = g.key[1](doc);
+  if (value) {
+    const card = el("div", null, "vd-key");
+    const head = el("div", null, "vd-key-h");
+    head.append(el("span", g.key[0]));
+    if (st === "success") head.append(el("span", `${g.badge} ✓`, "vd-badge"));
+    card.append(head, el("div", value, "vd-key-v"));
+    sec.append(card);
+  }
+  const rows = g.more(doc).filter(([, v]) => v);
+  if (rows.length) {
+    const more = el("details", null, "vd-more");
+    const ms = el("summary", "Show additional info");
+    more.addEventListener("toggle", () => { ms.textContent = more.open ? "Hide additional info" : "Show additional info"; });
+    more.append(ms);
+    const list = el("dl", null, "vd-facts");
+    for (const [k, v, href] of rows) {
+      if (k === "text") more.append(el("p", v, "meta"));
+      else factRow(list, k, v, href);
+    }
+    more.append(list);
+    sec.append(more);
+  }
+  return sec;
 }
 
 function renderVerify() {
@@ -2198,45 +2471,18 @@ function renderVerify() {
   const ok = Boolean(doc.securityVerified);
   $("verify-title").textContent = ok ? "Enclave verified" : "Enclave not verified";
   body.replaceChildren();
-  body.append(el("p", ok
-    ? "Before sending anything, this page checked that Discreto runs the code published in your config repo, inside confidential hardware that no one else can read, not Tinfoil and not the cloud host."
-    : `This page did not send anything to Discreto, because a check failed${verifyError ? `: ${verifyError}` : "."}`, "vd-lead"));
-  const steps = doc.steps || {};
-  const list = el("ul", null, "vd-steps");
-  for (const [key, [title, more]] of Object.entries(STEP_WORDS)) {
-    const st = (steps[key] && steps[key].status) || "pending";
-    const li = el("li", null, `vd-step ${st}`);
-    li.append(el("span", st === "success" ? "✓" : st === "failed" ? "✗" : "·", "vd-mark"));
-    const text = el("div");
-    text.append(el("div", title, "vd-title"), el("div", st === "failed" && steps[key].error ? steps[key].error : more, "meta"));
-    li.append(text);
-    list.append(li);
-  }
-  body.append(list);
-  const facts = el("dl", null, "vd-facts");
-  const add = (k, v, href) => {
-    if (!v) return;
-    facts.append(el("dt", k));
-    const dd = el("dd");
-    if (href) {
-      const a = el("a", v);
-      a.href = href; a.target = "_blank"; a.rel = "noopener";
-      dd.append(a);
-    } else dd.append(el("span", v));
-    facts.append(dd);
-  };
-  const repo = doc.configRepo || CONFIG_REPO;
-  add("Release", doc.releaseTag, doc.releaseTag ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(doc.releaseTag)}` : "");
-  add("Config repo", repo, `https://github.com/${repo}`);
-  add("Hardware", platformName(doc));
-  add("Enclave", doc.enclaveHost);
-  add("Code fingerprint", short(doc.codeFingerprint));
-  add("Enclave fingerprint", short(doc.enclaveFingerprint));
-  add("TLS key", short(doc.tlsPublicKey));
-  add("Checked", doc.verifiedAt ? new Date(doc.verifiedAt).toLocaleString() : "");
-  if (doc.verifier && doc.verifier.version) add("Checked by", `Tinfoil verifier ${doc.verifier.version}, running in this page`);
-  if (runInfo && runInfo.version) add("Running", `Discreto v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}`);
-  if (runInfo && runInfo.idleMinutes) add("Idle stop", `after ${runInfo.idleMinutes} minutes without use`);
+  const banner = el("div", null, `vd-banner ${ok ? "ok" : "bad"}`);
+  banner.append(el("p", ok
+    ? "Your messages are encrypted end to end to Discreto, running inside a secure hardware enclave. Nothing was sent until every check below passed."
+    : `This page did not send anything to Discreto, because a check failed${verifyError ? `: ${verifyError}` : "."}`));
+  if (platformName(doc)) banner.append(el("p", `Hardware attested by: ${platformName(doc)}`, "vd-hw"));
+  body.append(banner, privacyExplainer());
+  for (const g of VERIFY_GROUPS) body.append(verifySection(g, doc));
+  const facts = el("dl", null, "vd-facts vd-run");
+  factRow(facts, "Checked", doc.verifiedAt ? new Date(doc.verifiedAt).toLocaleString() : "");
+  if (doc.verifier && doc.verifier.version) factRow(facts, "Checked by", `Tinfoil verifier ${doc.verifier.version}, running in this page`);
+  if (runInfo && runInfo.version) factRow(facts, "Running", `Discreto v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}`);
+  if (runInfo && runInfo.idleMinutes) factRow(facts, "Idle stop", `after ${runInfo.idleMinutes} minutes without use`);
   body.append(facts);
   const raw = el("details", null, "vd-raw");
   raw.append(el("summary", "Full verification record"));
@@ -2247,6 +2493,11 @@ function renderVerify() {
   body.append(raw);
 }
 
+$("ctx-meter").addEventListener("click", () => {
+  const m = $("ctx-meter");
+  m.classList.add("show");
+  setTimeout(() => m.classList.remove("show"), 3000);
+});
 $("verify-btn").addEventListener("click", () => { renderVerify(); $("verify-dialog").showModal(); });
 $("verify-close").addEventListener("click", () => $("verify-dialog").close());
 $("verify-dialog").addEventListener("click", (e) => { if (e.target === $("verify-dialog")) $("verify-dialog").close(); });
