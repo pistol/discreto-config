@@ -14,7 +14,7 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.60";
+const PAGE_VERSION = "0.0.61";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -528,6 +528,11 @@ async function unlockStorage(key, initialize) {
     return true;
   } catch (err) {
     msg.textContent = `Couldn't unlock: ${err.message}`;
+    // "failed" is what the volume says for a wrong key and for a disk torn by a restart alike.
+    // Making a new key would leave the old data behind, so say how to tell the two apart.
+    if (!initialize && /volume said failed/.test(err.message || "")) {
+      msg.textContent += " If this is the right key, a restart may have damaged the disk: don't make a new key. On your Mac, scripts/recovery/recover.sh checks the key and repairs the disk.";
+    }
     return false;
   }
 }
