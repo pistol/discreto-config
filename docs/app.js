@@ -7,7 +7,7 @@
 import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=3"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
-import { hasVault, createVault, openVault, forgetVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=4";
+import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=5";
 
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = "discreto_token";
@@ -278,7 +278,7 @@ $("start-form").addEventListener("submit", async (e) => {
   // access token and storage key to sign in and unlock once it's up.
   if (hasVault() && !startSecrets && !gh) {
     try {
-      const v = await openVault();
+      const v = await openKeys();
       vaultUpdate = v.update;
       startSecrets = v.secrets;
       githubMem = gh = gh || v.secrets.githubToken || "";
@@ -325,7 +325,7 @@ $("start-form").addEventListener("submit", async (e) => {
     // Open it now so the token is saved and the next Start needs no typing.
     msg.textContent = `Started. ${BIO} saves the GitHub token on this device...`;
     try {
-      if (!vaultUpdate) vaultUpdate = (await openVault()).update;
+      if (!vaultUpdate) vaultUpdate = (await openKeys()).update;
       await vaultUpdate({ githubToken: gh });
     } catch (err) {
       showToast(`Started, but the GitHub token wasn't saved with ${BIO}: ${err.message}`);
@@ -438,7 +438,7 @@ async function bioUnlock(auto) {
   if (bioUnlocking) return;
   bioUnlocking = true;
   let v;
-  try { v = await openVault(); }
+  try { v = await openKeys(); }
   catch (err) {
     if (!auto) showStorageManual(`${BIO} didn't open the saved keys: ${err.message}`);
     return;
@@ -466,7 +466,7 @@ $("storage-show").addEventListener("click", async () => {
     // A plain copy from "Remember on this device" (before Touch ID) counts too.
     let key = localStorage.getItem(STORAGE_KEY), where = "remembered on this device";
     if (hasVault()) {
-      const v = await openVault();
+      const v = await openKeys();
       vaultUpdate = v.update;
       if (v.secrets.storageKey) { key = v.secrets.storageKey; where = `saved with ${BIO}`; }
     }
@@ -498,7 +498,7 @@ $("storage-form").addEventListener("submit", async (e) => {
     if (lastKeyChecked && $("storage-remember").checked && !hasVault()) localStorage.setItem(STORAGE_KEY, key);
     // With a Touch ID vault, a key that works replaces the saved one.
     if (lastKeyChecked && hasVault() && !vaultUpdate) {
-      try { vaultUpdate = (await openVault()).update; await vaultUpdate({ storageKey: key }); }
+      try { vaultUpdate = (await openKeys()).update; await vaultUpdate({ storageKey: key }); }
       catch (err) { showToast(`Unlocked, but the key wasn't saved with ${BIO}: ${err.message}`); }
     }
     $("storage-key").value = "";
@@ -523,6 +523,31 @@ $("storage-init").addEventListener("click", async () => {
     reloadActive();
   }
 });
+
+// Face ID on the keys saved here. When this device can't open them because it only
+// picked them up from the config repo (old keys for another address), they are
+// dropped, so the page stops asking for Face ID and offers to set it up here.
+async function openKeys() {
+  try { return await openVault(); }
+  catch (err) {
+    if (err && err.name === "NotAllowedError" && dropStaleVault(await publishedVault(CONFIG_REPO))) {
+      vaultUpdate = null;
+      startSecrets = null;
+      $("login-passkey-box").hidden = true;
+      $("login-forget").hidden = true;
+      $("login-manual").hidden = false;
+      $("storage-bio").hidden = true;
+      $("storage-manual").hidden = false;
+      $("start-btn").textContent = "Start Discreto";
+      $("gh-token").hidden = false;
+      const why = `The keys on this device were old ones for another address, so they're removed. Sign in once here, then set up ${BIO} and it carries to your other devices.`;
+      const p = $("login-manual").querySelector("p");
+      if (p) p.textContent = why;
+      throw new Error(why.charAt(0).toLowerCase() + why.slice(1));
+    }
+    throw err;
+  }
+}
 
 // Touch ID / Face ID sign-in
 
@@ -550,7 +575,7 @@ async function bioSignIn(auto) {
   if (bioBusy) return;
   bioBusy = true;
   try {
-    const v = await openVault();
+    const v = await openKeys();
     vaultUpdate = v.update;
     token = v.secrets.token;
     // Kept for this tab only, so a reload doesn't ask again.
@@ -620,7 +645,7 @@ $("passkey-save").addEventListener("click", async () => {
     msg.textContent = `Not saved: ${err.message}`;
     return;
   }
-  const v = await openVault().catch(() => null);
+  const v = await openKeys().catch(() => null);
   if (v) { vaultUpdate = v.update; githubMem = githubMem || v.secrets.githubToken || null; }
   localStorage.removeItem(SKIP_PUBLISHED);
   // Plain copies go away; from now on the keys come out only with Touch ID.
@@ -670,7 +695,9 @@ async function saveVault() {
 // passkey set up then has none: ask for it once.
 const GITHUB_DECLINED = "discreto.githubDeclined";
 function offerGithub() {
-  if (!hasVault() || githubMem || localStorage.getItem(GITHUB_KEY) || localStorage.getItem(GITHUB_DECLINED)) return;
+  // Only where Face ID opened the keys in this session: keys this device can't open
+  // (old ones from another address) can't take a token, and asking would only fail.
+  if (!vaultUpdate || githubMem || localStorage.getItem(GITHUB_KEY) || localStorage.getItem(GITHUB_DECLINED)) return;
   $("github-offer-text").textContent = `Add your GitHub token once, so your other devices can unlock with ${BIO} and you can start Discreto from here when it's stopped. It's locked with ${BIO} like your other keys.`;
   $("github-offer").hidden = false;
 }
@@ -684,7 +711,7 @@ $("github-form").addEventListener("submit", async (e) => {
   const bad = await checkGithubToken(gh);
   if (bad) { msg.textContent = bad; return; }
   try {
-    if (!vaultUpdate) vaultUpdate = (await openVault()).update;
+    if (!vaultUpdate) vaultUpdate = (await openKeys()).update;
     await vaultUpdate({ githubToken: gh });
   } catch (err) { msg.textContent = `Not saved: ${err.message}`; return; }
   githubMem = gh;

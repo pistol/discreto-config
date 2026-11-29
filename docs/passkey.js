@@ -97,6 +97,18 @@ export function adoptVault(published) {
   return true;
 }
 
+// After Face ID couldn't open the keys saved here, drop them if this device only
+// picked them up from the config repo (they come back if still published for this
+// site). A vault made here, or one that isn't the published copy, always stays.
+// Returns true when they were dropped.
+export function dropStaleVault(published) {
+  const mine = localVault();
+  if (!mine) return false;
+  if (!localStorage.getItem(ADOPTED) && !(!mine.host && same(mine, clean(published)))) return false;
+  forgetVault();
+  return true;
+}
+
 // Whether the published copy is exactly the one saved in this browser.
 export function publishedIsCurrent(published) {
   return same(localVault(), clean(published));
