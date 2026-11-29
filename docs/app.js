@@ -14,7 +14,7 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.61";
+const PAGE_VERSION = "0.0.62";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2840,6 +2840,33 @@ $("ctx-meter").addEventListener("click", () => {
 $("verify-btn").addEventListener("click", () => { renderVerify(); $("verify-dialog").showModal(); });
 $("verify-close").addEventListener("click", () => $("verify-dialog").close());
 $("verify-dialog").addEventListener("click", (e) => { if (e.target === $("verify-dialog")) $("verify-dialog").close(); });
+
+// On a phone-sized page outside the iPhone app, the tabs go to the bottom of the screen,
+// in thumb reach as in the app, and the shield and pause move to a slim bar at the top.
+const phoneWidth = matchMedia("(max-width: 640px)");
+const phoneTop = document.createElement("div");
+phoneTop.className = "phone-top";
+phoneTop.hidden = true;
+document.querySelector("#app .content").prepend(phoneTop);
+function placeRail() {
+  const phone = phoneWidth.matches && !inApp;
+  const rail = document.querySelector("#app .rail");
+  document.documentElement.classList.toggle("phone-tabs", phone);
+  if (phone) phoneTop.append($("verify-btn"), $("pause"));
+  else { rail.prepend($("verify-btn")); rail.append($("pause")); }
+  phoneTop.hidden = !phone;
+}
+placeRail();
+phoneWidth.addEventListener("change", placeRail);
+// While a text box has focus the keyboard is up, so the bottom bar steps aside for it.
+const TYPED = "textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])";
+document.addEventListener("focusin", (e) => {
+  if (e.target instanceof Element && e.target.matches(TYPED)) document.documentElement.classList.add("typing");
+});
+document.addEventListener("focusout", () => setTimeout(() => {
+  const a = document.activeElement;
+  if (!(a instanceof Element && a.matches(TYPED))) document.documentElement.classList.remove("typing");
+}, 0));
 
 // The iPhone app's tab bar, Home Screen actions and Siri call in here.
 if (inApp) {

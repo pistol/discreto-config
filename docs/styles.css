@@ -162,21 +162,21 @@ ul.plan-list { list-style: none; padding-left: 0; }
 .rail { position: sticky; top: 12px; align-self: start; display: flex; flex-direction: column; align-items: center; gap: 6px;
   padding: 12px 6px; border: 1px solid var(--line); border-radius: 18px; background: var(--raised); height: calc(100dvh - 24px); }
 .rail-grow { flex: 1; }
-.rail button.rail-verify { margin: 0 0 10px; color: var(--muted); }
+:is(.rail, .phone-top) button.rail-verify { margin: 0 0 10px; color: var(--muted); }
 .rail-verify svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
-.rail button.rail-verify.ok { color: var(--ok); }
-.rail button.rail-verify.bad { color: var(--bad); }
+:is(.rail, .phone-top) button.rail-verify.ok { color: var(--ok); }
+:is(.rail, .phone-top) button.rail-verify.bad { color: var(--bad); }
 .rail-dot { position: absolute; right: 6px; bottom: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); border: 2px solid var(--raised); }
 .rail-verify.ok .rail-dot { background: var(--ok); }
 .rail-verify.bad .rail-dot { background: var(--bad); }
-.rail button.rail-pause .ico-play { display: none; }
-.rail button.rail-pause:hover { color: var(--bad); }
-.rail button.rail-pause.on { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
-.rail button.rail-pause.on .ico-pause { display: none; }
-.rail button.rail-pause.on .ico-play { display: block; }
-.rail button { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; color: var(--muted); }
-.rail button:hover { background: var(--surface); color: var(--fg); }
-.rail button.active { background: var(--surface); color: var(--fg); }
+:is(.rail, .phone-top) button.rail-pause .ico-play { display: none; }
+:is(.rail, .phone-top) button.rail-pause:hover { color: var(--bad); }
+:is(.rail, .phone-top) button.rail-pause.on { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+:is(.rail, .phone-top) button.rail-pause.on .ico-pause { display: none; }
+:is(.rail, .phone-top) button.rail-pause.on .ico-play { display: block; }
+:is(.rail, .phone-top) button { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; color: var(--muted); }
+:is(.rail, .phone-top) button:hover { background: var(--surface); color: var(--fg); }
+:is(.rail, .phone-top) button.active { background: var(--surface); color: var(--fg); }
 .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .rail .count { position: absolute; top: 2px; right: 0; margin: 0; }
 .ico { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
@@ -184,7 +184,7 @@ ul.plan-list { list-style: none; padding-left: 0; }
   #app:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
   .rail { position: sticky; top: 0; z-index: 20; flex-direction: row; justify-content: space-around; height: auto; padding: 4px; border-radius: 14px; }
   .rail-grow { display: none; }
-  .rail button.rail-verify { margin: 0; }
+  :is(.rail, .phone-top) button.rail-verify { margin: 0; }
 }
 
 /* Chat, after Tinfoil Chat */
@@ -421,15 +421,42 @@ details.more summary { cursor: pointer; font-size: 14px; color: var(--muted, inh
 #login-form label { display: flex; align-items: center; gap: 6px; }
 #login-form button[type=submit] { margin-left: auto; }
 
+/* A phone-sized page outside the iPhone app: the tabs sit at the bottom, in thumb reach,
+   as in the app, and the shield and pause move to a slim bar at the top (app.js moves
+   them). While a text box has focus, the bar steps aside for the keyboard. */
+.phone-top[hidden] { display: none; }
+@media (max-width: 640px) {
+  .phone-tabs .rail { position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 30; margin: 0; gap: 0;
+    flex-direction: row; justify-content: space-around; align-items: stretch; height: auto;
+    padding: 4px calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 4px) calc(env(safe-area-inset-left) + 6px);
+    border: 0; border-top: 1px solid var(--line); border-radius: 0;
+    background: color-mix(in srgb, var(--raised) 86%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  .phone-tabs .rail button { flex: 1; width: auto; min-width: 44px; height: 50px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3px; }
+  .phone-tabs .rail button.active { background: transparent; color: var(--accent); }
+  .phone-tabs .rail button.active .ico { stroke-width: 2.2; }
+  .phone-tabs .rail-label { position: static; width: auto; height: auto; overflow: visible; clip: auto; font-size: 10px; line-height: 1; }
+  .phone-tabs .rail .count { top: 1px; right: calc(50% - 24px); }
+  .phone-tabs body { padding-bottom: calc(env(safe-area-inset-bottom) + 70px); }
+  .phone-tabs .composer-wrap { bottom: calc(env(safe-area-inset-bottom) + 59px); padding-bottom: 8px; }
+  .phone-tabs.typing .rail { display: none; }
+  .phone-tabs.typing body { padding-bottom: calc(env(safe-area-inset-bottom) + 12px); }
+  .phone-tabs.typing .composer-wrap { bottom: 0; padding-bottom: calc(env(safe-area-inset-bottom) + 12px); }
+  .phone-top { position: sticky; top: 0; z-index: 20; display: flex; justify-content: space-between; align-items: center;
+    margin: -12px -12px 4px; padding: 2px 6px; background: color-mix(in srgb, var(--canvas) 82%, transparent);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  .phone-top button.rail-verify { margin: 0; }
+}
+
 /* In the iPhone app its own tab bar opens the tabs, so the rail keeps only the
    shield and pause, as a slim bar under the status bar. */
 .in-ios-app { -webkit-tap-highlight-color: transparent; }
-.in-ios-app .rail button[data-tab] { display: none; }
+.in-ios-app :is(.rail, .phone-top) button[data-tab] { display: none; }
 .in-ios-app :is(.rail, button, .chip-btn) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 640px) {
   .in-ios-app .rail { justify-content: space-between; margin: -12px -12px 4px; padding: 2px 6px; border: 0; border-radius: 0;
     background: color-mix(in srgb, var(--canvas) 82%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-  .in-ios-app .rail button { width: 44px; height: 44px; }
+  .in-ios-app :is(.rail, .phone-top) button { width: 44px; height: 44px; }
 }
 /* In the app, text follows the iPhone's text size setting (Dynamic Type). */
 .in-ios-app body { font: -apple-system-body; font-family: system-ui, -apple-system, sans-serif; line-height: 1.45; }
