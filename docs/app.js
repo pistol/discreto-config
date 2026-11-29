@@ -10,6 +10,9 @@ import { renderMarkdown } from "./markdown.js?v=3";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=7";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 
+// The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
+const PAGE_VERSION = "0.0.59";
+
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = "discreto_token";
 let client = null;
@@ -2623,7 +2626,9 @@ function renderVerify() {
   const facts = el("dl", null, "vd-facts vd-run");
   factRow(facts, "Checked", doc.verifiedAt ? new Date(doc.verifiedAt).toLocaleString() : "");
   if (doc.verifier && doc.verifier.version) factRow(facts, "Checked by", `Tinfoil verifier ${doc.verifier.version}, running in this page`);
-  if (runInfo && runInfo.version) factRow(facts, "Running", `Discreto v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}`);
+  factRow(facts, "Page", `Discreto v${PAGE_VERSION}`);
+  // A release can update only the page, so the server can be on an older version.
+  if (runInfo && runInfo.version) factRow(facts, "Server", `Discreto v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}`);
   if (runInfo && runInfo.idleMinutes) factRow(facts, "Idle stop", `after ${runInfo.idleMinutes} minutes without use`);
   body.append(facts);
   const raw = el("details", null, "vd-raw");
