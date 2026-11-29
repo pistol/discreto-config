@@ -11,10 +11,11 @@ import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.j
 import { renderMarkdown } from "./markdown.js?v=3";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
+import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.64";
+const PAGE_VERSION = "0.0.65";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1005,9 +1006,27 @@ function greet() {
 // Model picker, after Tinfoil Chat's: Auto with an intelligence slider, the
 // main models, an effort setting, and the rest under Other models. Context
 // size and price come from Discreto's model list.
-const MODEL_KEY = "discreto.model";
+// Every new chat starts on Discreto's default model (Kimi K3.1 Pro). A model or effort
+// picked in a chat lasts for that chat only: it is remembered per chat in this browser,
+// so reopening the chat brings it back, and a new chat goes back to the default.
+const MODEL_CHATS_KEY = "discreto.model.chats";
+try { localStorage.removeItem("discreto.model"); } catch {} // the old pick that stuck across chats
 let offer = null;   // { default, auto_levels, models }
-let pick = (() => { try { return JSON.parse(localStorage.getItem(MODEL_KEY)) || {}; } catch { return {}; } })();
+const chatPicks = () => { try { return JSON.parse(localStorage.getItem(MODEL_CHATS_KEY)) || {}; } catch { return {}; } };
+function pickFor(id) { const p = id ? chatPicks()[id] : null; return p && typeof p === "object" ? p : {}; }
+function rememberPick(id) {
+  if (!id) return;
+  try {
+    const all = chatPicks();
+    delete all[id];
+    if (pick.model || pick.effort) all[id] = pick;
+    const ids = Object.keys(all);
+    for (const old of ids.slice(0, Math.max(0, ids.length - 200))) delete all[old];
+    localStorage.setItem(MODEL_CHATS_KEY, JSON.stringify(all));
+  } catch {}
+}
+function usePick(next) { pick = next; if (offer) { renderTrigger(); renderModelMenu(); } }
+let pick = pickFor(chatId);
 let showOther = false;
 let showEffort = false;
 const openGroups = new Set(); // provider sections (e.g. Phala) the user expanded
@@ -1033,7 +1052,7 @@ function currentPick() {
 
 function setPick(next) {
   pick = { ...currentPick(), ...next };
-  localStorage.setItem(MODEL_KEY, JSON.stringify(pick));
+  rememberPick(chatId);
   renderTrigger();
   renderModelMenu();
 }
@@ -1064,11 +1083,32 @@ function menuRow(content, { selected = false, onPick, cls = "" } = {}) {
   return b;
 }
 
+// Intelligence as a share of the latest Opus, with a small bar, and speed: measured on this
+// Discreto when there is enough to go on, otherwise the typical speed elsewhere.
+function statsLine(id) {
+  const st = statsFor(id);
+  const here = measuredSpeed(id);
+  if (!st && here == null) return [];
+  const row = el("span", null, "m-stats");
+  const smart = el("span", null, "m-stat");
+  if (st?.pct != null) {
+    const bar = el("span", null, "m-bar");
+    const fill = el("span", null, "m-fill");
+    fill.style.width = `${Math.max(3, Math.min(100, st.pct))}%`;
+    bar.append(fill);
+    smart.append(bar, el("span", `${st.pct}% of Opus${st.weak ? ", weak at agent work" : ""}`));
+  } else smart.append(el("span", "Intelligence not rated"));
+  const fast = el("span", here != null ? `${here} tok/s here` : st?.tps ? `~${st.tps} tok/s elsewhere` : "", "m-stat");
+  row.append(smart, fast);
+  return [row];
+}
+
 function modelRow(m, selected) {
   const text = el("span", null, "m-text");
   text.append(el("span", m.label, "m-label"));
   if (selected && m.description) text.append(el("span", m.description, "m-desc"));
   text.append(el("span", `${fmtContext(m.context)} context · ${fmtPrice(m.price_in)} / ${fmtPrice(m.price_out)} per 1M tokens`, "m-meta"));
+  text.append(...statsLine(m.id));
   if (m.experimental) text.append(el("span", "Experimental", "m-badge"));
   // Runs outside Tinfoil: say where, and what protects the mail.
   if (m.provider && m.provider !== "tinfoil") {
@@ -1125,15 +1165,19 @@ function renderModelMenu() {
   }
   // The picked model always shows at the top. Grouped models (one provider's) sit under
   // their own heading, and the rest of the unpicked "other" ones under Other models.
-  const top = offer.models.filter((m) => m.id === model || (!m.other && !m.group));
-  const other = offer.models.filter((m) => m.other && !m.group && m.id !== model);
+  // Venice's models get their own heading, as Phala's do, even from a server whose model
+  // list doesn't name the group yet.
+  const groupOf = (m) => m.group || (m.provider === "venice" ? "Venice" : null);
+  const top = offer.models.filter((m) => m.id === model || (!m.other && !groupOf(m)));
+  const other = offer.models.filter((m) => m.other && !groupOf(m) && m.id !== model);
   const groups = new Map();
   for (const m of offer.models) {
-    if (!m.group || m.id === model) continue;
-    if (!groups.has(m.group)) groups.set(m.group, []);
-    groups.get(m.group).push(m);
+    if (!groupOf(m) || m.id === model) continue;
+    if (!groups.has(groupOf(m))) groups.set(groupOf(m), []);
+    groups.get(groupOf(m)).push(m);
   }
   for (const m of top) parts.push(modelRow(m, m.id === model));
+  const statsNote = el("p", `Intelligence: Artificial Analysis Intelligence Index, as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Speed: output tokens per second, measured on your Discreto once a model has a few replies, otherwise the typical speed at other providers.`, "m-note");
   const cur = model !== "auto" ? modelById(model) : null;
   if (cur && cur.effort.length) {
     parts.push(el("div", null, "m-div"));
@@ -1174,6 +1218,7 @@ function renderModelMenu() {
     parts.push(row);
     if (showOther) for (const m of other) parts.push(modelRow(m, false));
   }
+  parts.push(el("div", null, "m-div"), statsNote);
   menu.replaceChildren(...parts);
   placeModelMenu();
 }
@@ -1414,6 +1459,32 @@ function setThinking(on) {
   $("chat-send").disabled = on;
 }
 
+// Speed measured on this Discreto: output tokens per second of each model's calls, from
+// the usage every reply carries (call time includes reading the prompt, so it runs a bit
+// under the model's pure writing speed). Kept in this browser only, once per reply.
+const SPEED_KEY = "discreto.model.speed";
+function noteSpeed(usage, key) {
+  const rows = usage?.by_model;
+  if (!rows || !key) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(SPEED_KEY)) || { seen: [], models: {} };
+    if (all.seen.includes(key)) return;
+    all.seen = [...all.seen, key].slice(-500);
+    for (const [id, r] of Object.entries(rows)) {
+      if (!(r.tokens_out > 0 && r.ms > 0)) continue;
+      const m = all.models[id] || { out: 0, ms: 0, n: 0 };
+      all.models[id] = { out: m.out + r.tokens_out, ms: m.ms + r.ms, n: m.n + 1 };
+    }
+    localStorage.setItem(SPEED_KEY, JSON.stringify(all));
+  } catch {}
+}
+function measuredSpeed(id) {
+  try {
+    const m = (JSON.parse(localStorage.getItem(SPEED_KEY)) || {}).models?.[id];
+    return m && m.n >= 2 && m.ms > 0 ? Math.round(m.out / (m.ms / 1000)) : null;
+  } catch { return null; }
+}
+
 function summarizeUsage(out) {
   const u = out.usage || {};
   const t = u.totals || {};
@@ -1470,11 +1541,13 @@ async function sendChat(message) {
     pendingMsg.remove();
     if (gen !== chatGen) return; // switched to another conversation while this one was answering
     chatId = out.chat_id;
+    rememberPick(chatId); // a model picked before the first message belongs to this chat
     chatTitle = out.title || chatTitle;
     chatAbout = null;
     saveChat();
     showChatHead();
     const n = (out.pending_approvals || []).length;
+    noteSpeed(out.usage, turn);
     addMessage("assistant", out.reply || "(no reply)", { approvals: n, usage: summarizeUsage(out),
       thinking: out.thinking || "", trace: out.trace || null });
     setContext(out.usage);
@@ -1515,6 +1588,7 @@ function clearChat() {
 
 function startChat(about = null) {
   chatId = null;
+  usePick({});
   chatAbout = about;
   currentAbout = about?.id || null;
   chatTitle = "";
@@ -1539,6 +1613,7 @@ async function openChat(id) {
     return loadDecisions();
   }
   chatId = chat.id;
+  usePick(pickFor(chat.id));
   chatAbout = null;
   currentAbout = chat.about || null;
   chatTitle = chat.title;
@@ -1546,6 +1621,7 @@ async function openChat(id) {
   clearChat();
   for (const m of chat.messages || []) {
     const usage = m.usage ? summarizeUsage({ usage: m.usage, cost_usd: m.cost_usd }) : null;
+    if (m.who === "assistant") noteSpeed(m.usage, `${chat.id}:${m.ts}`);
     addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
       trace: m.trace || null });
     if (m.who === "assistant" && m.usage) setContext(m.usage);

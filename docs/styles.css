@@ -302,6 +302,11 @@ button.link.step-more { padding: 2px 0; font-size: 13px; color: var(--link); tex
 .m-label { font-weight: 500; }
 .m-desc, .m-meta, .m-muted { font-size: 12px; color: var(--muted); }
 .m-meta { opacity: .9; }
+/* Intelligence and speed under each model: a short bar for the share of Opus, then text. */
+.m-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 3px; }
+.m-stat { display: inline-flex; align-items: center; gap: 6px; }
+.m-bar { position: relative; width: 44px; height: 5px; border-radius: 3px; background: hsl(0 0% 50% / .22); overflow: hidden; flex: none; }
+.m-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--accent); }
 .m-badge.m-warn, .msg .caveat { background: none; color: #8a5200; border: 1px solid #8a5200; }
 .msg .caveat { margin-top: 6px; font-size: 12px; padding: 2px 8px; border-radius: 6px; width: fit-content; max-width: 100%; }
 @media (prefers-color-scheme: dark) { .m-badge.m-warn, .msg .caveat { color: #f0a640; border-color: #f0a640; } }
