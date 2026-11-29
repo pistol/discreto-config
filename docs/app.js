@@ -15,7 +15,7 @@ import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.66";
+const PAGE_VERSION = "0.0.67";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1177,7 +1177,7 @@ function renderModelMenu() {
     groups.get(groupOf(m)).push(m);
   }
   for (const m of top) parts.push(modelRow(m, m.id === model));
-  const statsNote = el("p", `Intelligence: Artificial Analysis Intelligence Index, as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Speed: output tokens per second. Measured is from your own replies on this Discreto, after a couple with that model. Typical is what Artificial Analysis measured at other providers, since none benchmark Tinfoil.`, "m-note");
+  const statsNote = el("p", `Intelligence: Artificial Analysis Intelligence Index, as a share of ${OPUS.name} at max effort (${OPUS.score}), read ${STATS_READ}. Speed: output tokens per second. Measured is from your own replies and runs on this Discreto. Typical is what Artificial Analysis measured at other providers, since none benchmark Tinfoil.`, "m-note");
   const cur = model !== "auto" ? modelById(model) : null;
   if (cur && cur.effort.length) {
     parts.push(el("div", null, "m-div"));
@@ -1291,6 +1291,10 @@ async function loadModels() {
   renderTrigger();
 }
 
+// Output tokens per second over a reply's model calls. Call time includes reading the
+// prompt, so this runs a little under the model's pure writing speed.
+const tokPerSec = (out, ms) => (out > 0 && ms > 0 ? Math.round(out / (ms / 1000)) : null);
+
 // What one reply used: the model or models that ran, tokens, list-price cost and time.
 function usageLine(u) {
   if (!u) return "";
@@ -1299,6 +1303,8 @@ function usageLine(u) {
   if (u.tokens_in != null) parts.push(`${fmtTokens(u.tokens_in)} in / ${fmtTokens(u.tokens_out || 0)} out`);
   if (u.cost != null) parts.push(fmtCost(u.cost));
   if (u.ms) parts.push(`${(u.ms / 1000).toFixed(1)}s`);
+  const tps = tokPerSec(u.tokens_out, u.ms);
+  if (tps) parts.push(`${tps} tok/s`);
   return parts.join(" · ");
 }
 
@@ -1488,7 +1494,7 @@ function noteSpeed(usage, key) {
 function measuredSpeed(id) {
   try {
     const m = (JSON.parse(localStorage.getItem(SPEED_KEY)) || {}).models?.[id];
-    return m && m.n >= 2 && m.ms > 0 ? Math.round(m.out / (m.ms / 1000)) : null;
+    return m && m.n >= 1 && m.ms > 0 ? Math.round(m.out / (m.ms / 1000)) : null;
   } catch { return null; }
 }
 
@@ -2377,12 +2383,12 @@ const num = (n) => (n === null || n === undefined ? "?" : Number(n).toLocaleStri
 function usageTable(rows) {
   const table = el("table", null, "usage");
   const head = el("tr");
-  for (const h of ["Model", "Role", "Calls", "Tokens in", "Tokens out", "Time"]) head.append(el("th", h));
+  for (const h of ["Model", "Role", "Calls", "Tokens in", "Tokens out", "Time", "Tok/s"]) head.append(el("th", h));
   table.append(head);
   for (const r of rows) {
     const tr = el("tr");
     tr.append(el("td", r.model), el("td", r.role), el("td", num(r.calls)), el("td", num(r.tokens_in)),
-      el("td", num(r.tokens_out)), el("td", `${((r.ms || 0) / 1000).toFixed(1)}s`));
+      el("td", num(r.tokens_out)), el("td", `${((r.ms || 0) / 1000).toFixed(1)}s`), el("td", num(tokPerSec(r.tokens_out, r.ms))));
     table.append(tr);
   }
   const wrap = el("div", null, "table-wrap");
@@ -2400,6 +2406,7 @@ function usageSummary(entries) {
   for (const e of entries) {
     if (e.kind !== "model-usage") continue;
     runs += 1;
+    noteSpeed(e.data, `log:${e.id ?? e.ts}`); // background runs count toward each model's measured speed
     for (const [model, m] of Object.entries(e.data.by_model || {})) {
       const t = (byModel[model] ||= { calls: 0, tokens_in: 0, tokens_out: 0, ms: 0, roles: [] });
       t.calls += m.calls; t.tokens_in += m.tokens_in; t.tokens_out += m.tokens_out; t.ms += m.ms;
