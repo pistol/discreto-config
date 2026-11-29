@@ -7,7 +7,8 @@
 import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=3"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
-import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=6";
+import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent } from "./passkey.js?v=7";
+import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = "discreto_token";
@@ -137,6 +138,7 @@ function signOut() {
   $("topbar").hidden = false;
   $("idle-note").hidden = false;
   $("login").hidden = false;
+  syncApp();
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -163,6 +165,7 @@ async function start() {
   // database, so a tab loaded earlier shows nothing.
   await checkStorage();
   showTab(tabFromHash());
+  syncApp();
   offerPasskey();
   offerGithub();
   saveVault();
@@ -236,6 +239,7 @@ function paintBadges() {
   setCount("count-log", fails || (s.last_log > (was.log || 0) ? "new" : 0), fails ? `${fails} failed since you last looked` : "New activity");
   const waiting = (s.approvals || 0) + (s.decisions || 0);
   document.title = waiting ? `(${waiting}) Discreto` : "Discreto";
+  syncApp();
 }
 async function refreshBadges() {
   try { lastSummary = await api("/api/summary"); } catch { return; }
@@ -761,6 +765,15 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== `tab-${name}`; });
   clearError(name);
   if (loaders[name]) loaders[name]().then(() => markSeen(name)).catch((err) => showError(name, err));
+  syncApp();
+}
+
+// In the iPhone app, its own tab bar stands in for the rail's tab buttons.
+function syncApp() {
+  if (!inApp) return;
+  const counts = {};
+  for (const t of ["chat", "cards", "approvals", "memory", "log"]) counts[t] = badgeOf($(`count-${t}`));
+  tellApp({ event: "state", signedIn: !$("app").hidden, tab: tabFromHash(), counts });
 }
 
 function clearError(name) {
@@ -2630,6 +2643,28 @@ $("ctx-meter").addEventListener("click", () => {
 $("verify-btn").addEventListener("click", () => { renderVerify(); $("verify-dialog").showModal(); });
 $("verify-close").addEventListener("click", () => $("verify-dialog").close());
 $("verify-dialog").addEventListener("click", (e) => { if (e.target === $("verify-dialog")) $("verify-dialog").close(); });
+
+// The iPhone app's tab bar, Home Screen actions and Siri call in here.
+if (inApp) {
+  document.documentElement.classList.add("in-ios-app");
+  globalThis.discretoShell = Object.freeze({
+    showTab(name) { if (!$("app").hidden && TABS.includes(name)) showTab(name); },
+    // A new chat with the question typed in. It waits for Send, so nothing goes out unseen.
+    ask(text) {
+      if ($("app").hidden) return;
+      startChat();
+      $("chat-input").value = String(text || "").slice(0, 4000);
+      autoGrow();
+    },
+    newChat() { if (!$("app").hidden) startChat(); },
+    async refresh() {
+      if ($("app").hidden) return;
+      await refreshBadges();
+      const name = tabFromHash();
+      if (loaders[name]) await loaders[name]().catch((err) => showError(name, err));
+    },
+  });
+}
 
 // Boot
 

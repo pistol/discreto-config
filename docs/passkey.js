@@ -19,6 +19,12 @@ export const VAULT_FILE = "discreto-vault.json";
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+// In the Discreto iPhone app, tell the app when its web view can't do Face ID unlock,
+// so it can offer Safari's own engine instead. Does nothing in a browser.
+function tellShell(event) {
+  try { globalThis.webkit?.messageHandlers?.discretoShell?.postMessage({ event }); } catch { /* not in the app */ }
+}
+
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
@@ -145,6 +151,7 @@ async function prfFrom(credId, salt) {
   });
   const out = got && got.getClientExtensionResults().prf;
   if (!out || !out.results || !out.results.first) {
+    tellShell("prf-unsupported");
     throw new Error("This browser or passkey can't do Touch ID unlock (no PRF support). Safari 18 or a recent Chrome with iCloud Keychain can.");
   }
   return out.results.first;
@@ -167,6 +174,7 @@ export async function createVault(secrets) {
   });
   const ext = made.getClientExtensionResults().prf || {};
   if (ext.enabled === false) {
+    tellShell("prf-unsupported");
     throw new Error("This passkey can't do Touch ID unlock (no PRF support). Safari 18 or a recent Chrome with iCloud Keychain can.");
   }
   const credId = new Uint8Array(made.rawId);
