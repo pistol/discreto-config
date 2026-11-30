@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.76";
+const PAGE_VERSION = "0.0.77";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -4251,7 +4251,18 @@ document.addEventListener("focusin", (e) => {
 document.addEventListener("focusout", () => setTimeout(() => {
   const a = document.activeElement;
   if (!(a instanceof Element && a.matches(TYPED))) document.documentElement.classList.remove("typing");
+  settleScroll();
 }, 0));
+// iPhone Safari lets the page scroll past its end while the keyboard is up, and leaves it
+// there once the keyboard closes: the chat slides under the top buttons and the chat box
+// floats mid-screen. Once nothing is being typed, bring the page back to its real end.
+function settleScroll() {
+  if (document.documentElement.classList.contains("typing")) return;
+  const seen = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
+  const end = Math.max(0, document.documentElement.scrollHeight - seen);
+  if (window.scrollY > end + 1) window.scrollTo(0, end);
+}
+window.visualViewport?.addEventListener("resize", () => setTimeout(settleScroll, 50));
 
 // The iPhone app's tab bar, Home Screen actions and Siri call in here.
 if (inApp) {

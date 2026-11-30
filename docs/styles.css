@@ -23,7 +23,7 @@
 body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--fg); background: var(--canvas); padding: calc(env(safe-area-inset-top) + 12px) calc(env(safe-area-inset-right) + 12px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 12px); }
 /* The page color sits on html, not body: Safari 26 falls back to it for the strip behind its
    top bar, and a body background would paint over the grid behind the chat (z-index -1). */
-html { background: var(--canvas); }
+html { background: var(--canvas); touch-action: manipulation; } /* no double-tap zoom on a phone; pinch still zooms */
 body { background: none; }
 header { display: flex; justify-content: flex-end; gap: 8px; align-items: center; padding: 8px 0; }
 .badge { font-size: 13px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); }
