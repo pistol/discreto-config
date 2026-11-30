@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.85";
+const PAGE_VERSION = "0.0.86";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2686,6 +2686,7 @@ function openPersonaMenu() {
     } }));
   }
   menu.hidden = false;
+  placeMenu(menu, $("persona-btn"));
   $("persona-btn").setAttribute("aria-expanded", "true");
   focusMenu(menu);
 }
@@ -2846,9 +2847,11 @@ async function openChatsMenu() {
   focusMenu(menu);
 }
 
-function placeChatsMenu() {
-  const menu = $("chats-menu");
-  const r = $("chat-list").getBoundingClientRect();
+function placeChatsMenu() { placeMenu($("chats-menu"), $("chat-list")); }
+// Opens a menu above or below its button, wherever there's more room, and no taller than that
+// room, so its top is never cut off (it scrolls instead).
+function placeMenu(menu, trigger) {
+  const r = trigger.getBoundingClientRect();
   const vh = window.visualViewport?.height ?? window.innerHeight;
   const above = r.top - 20, below = vh - r.bottom - 20;
   const up = above > below;
@@ -3053,7 +3056,33 @@ $("chat-form").addEventListener("submit", (e) => {
   sendChat(message);
 });
 
-$("chat-new").addEventListener("click", () => startChat());
+// The + button: a new chat, or a new incognito one.
+function closeNewMenu() {
+  $("new-menu").hidden = true;
+  $("chat-new").setAttribute("aria-expanded", "false");
+}
+function openNewMenu() {
+  const menu = $("new-menu");
+  menu.replaceChildren(
+    menuRow([icon(["M12 5v14", "M5 12h14"]), el("span", "New chat", "m-text")],
+      { onPick: () => { closeNewMenu(); startChat(); } }),
+    menuRow([icon(INCOG_ICON), el("span", null, "m-text")], {
+      selected: incognito, onPick: () => { closeNewMenu(); startChat(null, { incog: true }); } }));
+  const t = menu.lastChild.querySelector(".m-text");
+  t.append(el("span", "New incognito chat", "m-name"), el("span", "Not saved, nothing remembered", "m-meta"));
+  menu.hidden = false;
+  placeMenu(menu, $("chat-new"));
+  $("chat-new").setAttribute("aria-expanded", "true");
+  focusMenu(menu);
+}
+$("chat-new").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("new-menu").hidden ? openNewMenu() : closeNewMenu();
+});
+$("new-menu").addEventListener("click", (e) => e.stopPropagation());
+menuKeys($("new-menu"), $("chat-new"), closeNewMenu);
+document.addEventListener("click", () => { if (!$("new-menu").hidden) closeNewMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("new-menu").hidden) closeNewMenu(); });
 
 for (const q of SUGGESTIONS) $("suggestions").append(button(q.label, () => sendChat(q.prompt || q.label), "chip-btn"));
 greet();

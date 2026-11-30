@@ -174,7 +174,10 @@
         <form id="chat-form" class="composer">
           <textarea id="chat-input" rows="1" placeholder="Ask anything privately..." enterkeyhint="enter"></textarea>
           <div class="composer-bar">
-            <button type="button" id="chat-new" class="icon-btn" title="New chat" aria-label="New chat"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+            <div class="chats-pick">
+              <button type="button" id="chat-new" class="icon-btn" title="New chat" aria-label="New chat" aria-haspopup="menu" aria-expanded="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <div id="new-menu" class="model-menu chats-menu up" role="menu" aria-label="New chat" hidden></div>
+            </div>
             <div class="chats-pick">
               <button type="button" id="chat-list" class="icon-btn" title="Your conversations" aria-label="Your conversations" aria-haspopup="menu" aria-expanded="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2"/><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3 4v4h4"/></svg></button>
               <div id="chats-menu" class="model-menu chats-menu up" role="menu" aria-label="Your conversations" hidden></div>
@@ -282,6 +285,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=88"></script>
+  <script type="module" src="app.js?v=89"></script>
 </body>
 </html>
