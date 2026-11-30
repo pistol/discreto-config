@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.78";
+const PAGE_VERSION = "0.0.79";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -312,31 +312,64 @@ function showBlocked() {
   $("blocked").hidden = false;
 }
 
-async function verify() {
-  session = null;
-  verifiedOk = false;
-  paintVerify("pending");
+const BLOCKED_MSG = "The enclave did not pass verification, so nothing was sent to it.";
+const UPDATING_MSG = "Discreto is restarting on a new release. This page checks it again by itself, and nothing is sent until it passes.";
+// While a release rolls out, the signed release is published a minute or so before the
+// enclave restarts on it, so the old code fails the check against the new release.
+// That, or the enclave not answering mid-restart, is worth waiting out. The check is
+// never loosened: the page waits for the new code to pass, and never accepts the old one.
+const ROLLOUT_WAIT_MS = 5 * 60 * 1000, ROLLOUT_RETRY_MS = 10 * 1000;
+function isRolloutGap(msg) {
+  return /code measurement mismatch|failed to fetch|load failed|networkerror|network error/i.test(msg);
+}
+
+async function verifyOnce() {
   try {
     client = new SecureClient({ enclaveURL: ENCLAVE_URL, configRepo: CONFIG_REPO });
     await client.ready();
     const doc = await client.getVerificationDocument();
     if (!doc || !doc.securityVerified) throw new Error("securityVerified is false");
     verifyDoc = doc;
-    verifyError = "";
-    verifiedOk = true;
-    paintVerify("ok");
-    paintWatermark();
-    return true;
+    return { ok: true };
   } catch (err) {
-    let detail = String(err && err.message ? err.message : err);
-    try {
-      if (client) detail += "\n" + JSON.stringify(await client.getVerificationDocument(), null, 2);
-    } catch {}
+    const msg = String(err && err.message ? err.message : err);
+    let detail = msg;
     try { verifyDoc = client ? await client.getVerificationDocument() : null; } catch { verifyDoc = null; }
-    verifyError = String(err && err.message ? err.message : err);
-    paintVerify("bad");
-    $("blocked-detail").textContent = detail;
+    if (verifyDoc) detail += "\n" + JSON.stringify(verifyDoc, null, 2);
     client = null;
+    return { ok: false, msg, detail };
+  }
+}
+
+async function verify() {
+  session = null;
+  verifiedOk = false;
+  paintVerify("pending");
+  const t0 = Date.now();
+  for (;;) {
+    const r = await verifyOnce();
+    if (r.ok) {
+      verifyError = "";
+      verifiedOk = true;
+      $("blocked").hidden = true;
+      $("blocked-msg").textContent = BLOCKED_MSG;
+      paintVerify("ok");
+      paintWatermark();
+      return true;
+    }
+    verifyError = r.msg;
+    $("blocked-detail").textContent = r.detail;
+    if (isRolloutGap(r.msg) && Date.now() - t0 < ROLLOUT_WAIT_MS) {
+      $("blocked-msg").textContent = UPDATING_MSG;
+      $("blocked-retry").hidden = true;
+      paintVerify("pending");
+      showBlocked();
+      await sleep(ROLLOUT_RETRY_MS);
+      continue;
+    }
+    $("blocked-msg").textContent = BLOCKED_MSG;
+    $("blocked-retry").hidden = false;
+    paintVerify("bad");
     showBlocked();
     return false;
   }
@@ -1809,7 +1842,12 @@ function showError(name, err) {
 
 // The newest message sits above the chat box and the tab bar at the page's very end.
 function scrollToEnd() {
-  window.scrollTo({ top: document.documentElement.scrollHeight });
+  // While typing, go past the end so the newest line stays above the keyboard. Otherwise
+  // stop at the real end: Safari's view inside the iPhone app hides its bars, and asking for
+  // the very bottom leaves the page scrolled past its end by their height, with a gap under
+  // the chat box.
+  const typing = document.documentElement.classList.contains("typing");
+  window.scrollTo({ top: typing ? document.documentElement.scrollHeight : pageEnd() });
 }
 
 document.querySelectorAll("nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -4254,13 +4292,18 @@ document.addEventListener("focusout", () => setTimeout(() => {
 // iPhone Safari lets the page scroll past its end while the keyboard is up, and leaves it
 // there once the keyboard closes: the chat slides under the top buttons and the chat box
 // floats mid-screen. Once nothing is being typed, bring the page back to its real end.
+function pageEnd() {
+  const seen = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
+  return Math.max(0, document.documentElement.scrollHeight - seen);
+}
 function settleScroll() {
   if (document.documentElement.classList.contains("typing")) return;
-  const seen = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
-  const end = Math.max(0, document.documentElement.scrollHeight - seen);
+  const end = pageEnd();
   if (window.scrollY > end + 1) window.scrollTo(0, end);
 }
 window.visualViewport?.addEventListener("resize", () => setTimeout(settleScroll, 50));
+window.addEventListener("resize", () => setTimeout(settleScroll, 50));
+window.addEventListener("scrollend", settleScroll);
 
 // The iPhone app's tab bar, Home Screen actions and Siri call in here.
 if (inApp) {
