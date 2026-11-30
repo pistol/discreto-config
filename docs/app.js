@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.87";
+const PAGE_VERSION = "0.0.88";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -188,7 +188,10 @@ async function apiCall(path, { method = "GET", body, quiet = false } = {}) {
     // never ran, so it isn't a cut-off one to follow.
     let said = null;
     try { said = (await res.clone().json()).detail; } catch {}
-    if (!quiet) watchRestart(typeof said === "string" && /update/i.test(said) ? UPDATING_BANNER : UNREACHABLE_BANNER);
+    // Turned away while an update drains: Discreto is still up, so say what it waits for.
+    const waiting = typeof said === "string" && /pausing for an update/i.test(said) && updateWaitWords(await health());
+    if (waiting) showUpdateWait(waiting);
+    else if (!quiet) watchRestart(typeof said === "string" && /update/i.test(said) ? UPDATING_BANNER : UNREACHABLE_BANNER);
     if (typeof said === "string" && said) {
       const err = new Error(`${said} (${res.status})`);
       err.status = res.status;
@@ -282,6 +285,7 @@ function watchRestart(words = UNREACHABLE_BANNER) {
   $("restart-banner").textContent = words;
   if (restartWatch) return;
   $("restart-banner").hidden = false;
+  $("update-banner").hidden = true;
   // Down for two minutes while online, by two checks at least that far apart, means it
   // stopped. Offline (the shuttle, a locked phone) never counts: the clock restarts.
   let t0 = Date.now();
@@ -526,6 +530,34 @@ async function refreshBadges() {
   if (active && (active.dataset.tab === "memory" || active.dataset.tab === "log")) markSeen(active.dataset.tab);
   else paintBadges();
 }
+
+// An update waiting on running work: one line saying what it waits for, read from /healthz
+// (which carries nothing private). Sign-in and reading keep working until it pauses.
+const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+function updateWaitWords(h) {
+  if (!h) return "";
+  if (h.freeze === "waiting_for_scan") return "An update is waiting for a mail scan to finish. Discreto works as usual until then.";
+  if (h.freeze !== "draining") return "";
+  const w = h.freeze_waits_for || {};
+  const parts = [];
+  if (w.turns > 0) parts.push(plural(w.turns, "running chat"));
+  if (w.steps > 0) parts.push(plural(w.steps, "task step"));
+  if (w.scans > 0) parts.push(plural(w.scans, "mail scan"));
+  if (!parts.length) return "Discreto is pausing for an update.";
+  const n = (w.turns || 0) + (w.steps || 0) + (w.scans || 0);
+  return `Discreto updates once ${parts.join(" and ")} ${n === 1 ? "finishes" : "finish"}. You can sign in and read; new messages wait until then.`;
+}
+async function refreshUpdateWait() {
+  if (document.visibilityState === "hidden" || !navigator.onLine) return;
+  showUpdateWait(updateWaitWords(await health()));
+}
+function showUpdateWait(words) {
+  const b = $("update-banner");
+  b.textContent = words;
+  b.hidden = !words || !$("restart-banner").hidden;
+}
+setInterval(refreshUpdateWait, 20000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshUpdateWait(); });
 
 // Start a stopped instance. Tinfoil has no wake-on-request, so the web app asks
 // GitHub to run the deploy workflow, then waits for the enclave to answer.
@@ -2724,6 +2756,102 @@ function setIncognito(on) {
   incognito = on;
   incogTurns = [];
   document.body.classList.toggle("incognito", on);
+  document.documentElement.classList.toggle("incognito", on);
+  if (on) startRain(); else stopRain();
+}
+
+// Incognito background: dim columns of glyphs drifting down behind the chat. Slow (about
+// 12 frames a second), dimmer behind the text column, paused while the tab is hidden or another
+// tab is open, and one still frame when the system asks for reduced motion.
+const RAIN_GLYPHS = "0123456789ABCDEFHKLMNPRSTXZ#*+<>=:/\\|{}[]%&$@?!~^";
+const RAIN_FPS = 12;
+let rain = null;
+
+function rainGlyph() { return RAIN_GLYPHS[Math.floor(Math.random() * RAIN_GLYPHS.length)]; }
+
+function rainSize() {
+  if (!rain) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = window.innerWidth, h = window.innerHeight;
+  rain.canvas.width = Math.round(w * dpr);
+  rain.canvas.height = Math.round(h * dpr);
+  rain.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  rain.font = w < 600 ? 13 : 15;
+  rain.step = rain.font + 3;
+  rain.rows = Math.ceil(h / rain.step);
+  const cols = Math.ceil(w / rain.step);
+  rain.drops = Array.from({ length: cols }, () => ({
+    y: -Math.random() * rain.rows, speed: 0.25 + Math.random() * 0.45,
+  }));
+  rain.ctx.fillStyle = "#000";
+  rain.ctx.fillRect(0, 0, w, h);
+  rain.ctx.font = `${rain.font}px ui-monospace, "SF Mono", Menlo, monospace`;
+  rain.ctx.textBaseline = "top";
+  if (rain.still) rainStill();
+}
+
+function rainStill() {
+  // Reduced motion: scattered glyphs, fixed, no animation.
+  const { ctx, step } = rain;
+  for (let c = 0; c < rain.drops.length; c++) {
+    for (let r = 0; r < rain.rows; r++) {
+      if (Math.random() < 0.35) {
+        ctx.fillStyle = `hsla(130 90% 55% / ${(0.05 + Math.random() * 0.12).toFixed(2)})`;
+        ctx.fillText(rainGlyph(), c * step, r * step);
+      }
+    }
+  }
+}
+
+function rainFrame(t) {
+  if (!rain || rain.still) return;
+  rain.raf = requestAnimationFrame(rainFrame);
+  if (document.hidden || $("tab-chat").hidden || t - rain.last < 1000 / RAIN_FPS) return;
+  rain.last = t;
+  const { ctx, step } = rain;
+  const w = window.innerWidth, h = window.innerHeight;
+  ctx.fillStyle = "rgba(0, 0, 0, 0.09)"; // older glyphs fade into trails
+  ctx.fillRect(0, 0, w, h);
+  rain.drops.forEach((d, c) => {
+    const prev = Math.floor(d.y);
+    d.y += d.speed;
+    const row = Math.floor(d.y);
+    if (row !== prev && row >= 0) {
+      const x = c * step;
+      // The old head turns trail green, and the new head is a little brighter.
+      if (prev >= 0) {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(x, prev * step, step, step);
+        ctx.fillStyle = "hsla(130 90% 50% / 0.30)";
+        ctx.fillText(rainGlyph(), x, prev * step);
+      }
+      ctx.fillStyle = "hsla(120 100% 80% / 0.45)";
+      ctx.fillText(rainGlyph(), x, row * step);
+    }
+    if (d.y * step > h && Math.random() < 0.03) { d.y = -Math.random() * 8; d.speed = 0.25 + Math.random() * 0.45; }
+  });
+}
+
+function startRain() {
+  if (rain) return;
+  const canvas = document.createElement("canvas");
+  canvas.id = "incog-rain";
+  canvas.setAttribute("aria-hidden", "true");
+  document.body.prepend(canvas);
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || false;
+  rain = { canvas, ctx: canvas.getContext("2d"), still, last: 0, raf: 0 };
+  if (!rain.ctx) { canvas.remove(); rain = null; return; }
+  rainSize();
+  window.addEventListener("resize", rainSize);
+  if (!still) rain.raf = requestAnimationFrame(rainFrame);
+}
+
+function stopRain() {
+  if (!rain) return;
+  cancelAnimationFrame(rain.raf);
+  window.removeEventListener("resize", rainSize);
+  rain.canvas.remove();
+  rain = null;
 }
 
 function startChat(about = null, { incog = false } = {}) {

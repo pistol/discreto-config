@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=43">
+  <link rel="stylesheet" href="styles.css?v=44">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -24,6 +24,7 @@
   <header id="topbar"></header>
   <p id="idle-note" class="meta"></p>
   <div id="restart-banner" class="banner" hidden>Can't reach Discreto right now. This page reconnects by itself when it's back.</div>
+  <div id="update-banner" class="banner" role="status" hidden></div>
 
   <section id="login" class="signin" hidden>
     <div class="brand">
@@ -287,6 +288,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=92"></script>
+  <script type="module" src="app.js?v=94"></script>
 </body>
 </html>
