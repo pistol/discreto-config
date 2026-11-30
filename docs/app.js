@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.91";
+const PAGE_VERSION = "0.0.92";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -3321,7 +3321,9 @@ async function readAttachment(file) {
   bmp.close?.();
   if (!blob || blob.size > FILE_MAX) throw new Error(`${file.name} is too big`);
   const name = type === file.type ? file.name : file.name.replace(/\.[^.]+$/, "") + ".jpg";
-  return { name, type, data: await asBase64(blob), size: blob.size, thumb: URL.createObjectURL(blob) };
+  const data = await asBase64(blob);
+  // A data: URL, not a blob: one: the page's CSP allows img-src 'self' data: only.
+  return { name, type, data, size: blob.size, thumb: `data:${type};base64,${data}` };
 }
 
 async function addAttachments(list) {
