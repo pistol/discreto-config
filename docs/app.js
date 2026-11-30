@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.74";
+const PAGE_VERSION = "0.0.75";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -96,6 +96,7 @@ let session = null;
 let sessionOpening = null;
 
 async function openSession() {
+  requireVerified();
   const res = await client.fetch(`${ENCLAVE_URL}/api/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -298,34 +299,45 @@ function watchRestart() {
 // Verification
 
 let verifyDoc = null, verifyError = "", runInfo = null;
+// True only while the enclave's attestation passed in this page. Nothing is sent to the
+// enclave, and no sign-in screen shows, unless it is.
+let verifiedOk = false;
+const NOT_VERIFIED = "The enclave isn't verified, so nothing was sent to it.";
+function requireVerified() { if (!verifiedOk || !client) throw new Error(NOT_VERIFIED); }
+
+function showBlocked() {
+  for (const id of ["login", "invite", "app", "stopped"]) $(id).hidden = true;
+  $("topbar").hidden = false;
+  placeRail();
+  $("blocked").hidden = false;
+}
 
 async function verify() {
-  const badge = $("verify");
   session = null;
+  verifiedOk = false;
+  paintVerify("pending");
   try {
     client = new SecureClient({ enclaveURL: ENCLAVE_URL, configRepo: CONFIG_REPO });
     await client.ready();
     const doc = await client.getVerificationDocument();
     if (!doc || !doc.securityVerified) throw new Error("securityVerified is false");
-    badge.textContent = "Enclave verified";
-    badge.className = "badge ok";
-    badge.title = JSON.stringify(doc, null, 2);
     verifyDoc = doc;
+    verifyError = "";
+    verifiedOk = true;
     paintVerify("ok");
+    paintWatermark();
     return true;
   } catch (err) {
     let detail = String(err && err.message ? err.message : err);
     try {
       if (client) detail += "\n" + JSON.stringify(await client.getVerificationDocument(), null, 2);
     } catch {}
-    badge.textContent = "Not verified";
-    badge.className = "badge bad";
     try { verifyDoc = client ? await client.getVerificationDocument() : null; } catch { verifyDoc = null; }
     verifyError = String(err && err.message ? err.message : err);
     paintVerify("bad");
     $("blocked-detail").textContent = detail;
-    $("blocked").hidden = false;
     client = null;
+    showBlocked();
     return false;
   }
 }
@@ -345,8 +357,9 @@ function signOut() {
   storageOpen = false;
   $("app").hidden = true;
   $("topbar").hidden = false;
+  placeRail();
   $("idle-note").hidden = false;
-  $("login").hidden = false;
+  if (verifiedOk) $("login").hidden = false;
   syncApp();
 }
 
@@ -363,6 +376,7 @@ let badgeTimer = null;
 async function start() {
   endSession();
   storageOpen = false;
+  if (!verifiedOk) { showBlocked(); return; }
   try {
     // An invited person's own data opens with the key their passkey gives; this also
     // opens the session.
@@ -380,6 +394,7 @@ async function start() {
   $("app").hidden = false;
   // In the app the shield and pause live in the rail, so the page starts at the top.
   $("topbar").hidden = true;
+  placeRail();
   $("idle-note").hidden = true;
   // Unlock first: until then the enclave answers from an empty in-memory
   // database, so a tab loaded earlier shows nothing.
@@ -489,12 +504,20 @@ async function isUp(timeoutMs = 0) {
   }
 }
 
+// Stopped: nothing to check yet, so the shield waits, and says why.
+function paintStopped() {
+  verifiedOk = false;
+  paintVerify("pending");
+  const b = $("verify-btn");
+  b.title = "Discreto is stopped. It's checked again when it starts";
+  b.setAttribute("aria-label", b.title);
+  placeRail();
+}
+
 function showStopped() {
-  const badge = $("verify");
-  badge.textContent = "Stopped";
-  badge.className = "badge pending";
+  paintStopped();
   $("gh-token").hidden = Boolean(ghSaved() || githubMem) || hasVault();
-  if (hasVault()) $("start-btn").textContent = `Start with ${BIO}`;
+  if (hasVault()) $("start-btn").textContent = "Start with passkey";
   $("stopped").hidden = false;
 }
 
@@ -825,6 +848,7 @@ async function openKeys() {
 // With keys saved here, the page is one button and asks for Face ID or Touch ID straight
 // away; the token form and Forget appear only when that fails or on "Other ways to sign in".
 function showLogin(auto = true) {
+  if (!verifiedOk) { showBlocked(); return; }
   $("login").hidden = false;
   const bio = hasVault();
   $("login-passkey-box").hidden = !bio;
@@ -876,9 +900,7 @@ async function health() {
 
 // Stopped, on an invited person's device: there's nothing for them to start it with.
 function showMemberStopped() {
-  const badge = $("verify");
-  badge.textContent = "Stopped";
-  badge.className = "badge pending";
+  paintStopped();
   $("start-form").hidden = true;
   $("stopped-msg").textContent = isMemberDevice()
     ? "Discreto is stopped to save cost. Starting it takes about a minute."
@@ -891,6 +913,7 @@ function showMemberStopped() {
 
 // An encrypted call before any sign-in, for the invite and an unlock after a restart.
 async function enclavePost(path, body) {
+  requireVerified();
   const res = await client.fetch(`${ENCLAVE_URL}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -902,6 +925,7 @@ async function enclavePost(path, body) {
 }
 
 function showInvite() {
+  if (!verifiedOk) { showBlocked(); return; }
   $("login").hidden = true;
   $("invite").hidden = false;
   if (isMemberDevice()) {
@@ -952,6 +976,7 @@ $("invite-form").addEventListener("submit", async (e) => {
 });
 
 function showMemberLogin(auto) {
+  if (!verifiedOk) { showBlocked(); return; }
   $("login").hidden = false;
   $("login-passkey-box").hidden = true;
   $("login-manual").hidden = true;
@@ -1049,7 +1074,7 @@ async function loadMe() {
   // What only the owner runs: pausing agents, setting up storage, sharing, old-volume imports.
   $("pause").hidden = member;
   $("import-box").hidden = member;
-  $("people").hidden = member || !(me && me.can_invite);
+  $("people-tab").hidden = !canManagePeople();
   if (GMAIL_BACK && !gmailToasted && me && me.gmail.connected) { gmailToasted = true; showToast(`Gmail connected: ${me.gmail.email}.`); }
   paintGetStarted();
 }
@@ -1122,77 +1147,435 @@ $("gs-connect").addEventListener("click", async () => {
   }
 });
 
-// Share Discreto (the owner)
+// People (the owner): who can use Discreto, their roles, and the invites out
 
 function inviteLink(code) { return `${location.origin}${location.pathname}#invite=${code}`; }
+function canManagePeople() { return Boolean(me && me.role !== "member" && me.can_invite); }
 
+const ICON_LINK = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+const ICON_SHARE = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>';
+
+function iconButton(svg, label, onClick) {
+  const b = button("", onClick, "icon-btn");
+  b.innerHTML = svg; // fixed markup from this file, never anything from the server
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  return b;
+}
+
+function stat(n, label, tone) {
+  const d = el("div", null, `stat${tone ? ` ${tone}` : ""}`);
+  d.append(el("strong", n), el("span", label, "meta"));
+  return d;
+}
+
+function personRow(name, chips, detail, actions) {
+  const li = el("li", null, "person");
+  const who = el("div", null, "person-who");
+  const top = el("div", null, "person-name");
+  top.append(el("strong", name));
+  for (const [text, tone] of chips) top.append(el("span", text, `chip${tone ? ` ${tone}` : ""}`));
+  who.append(top);
+  if (detail) who.append(el("span", detail, "meta"));
+  const act = el("div", null, "person-actions");
+  act.append(...actions);
+  li.append(who, act);
+  return li;
+}
+
+async function copyInvite(code, name) {
+  showToast((await copyText(inviteLink(code))) ? `Invite link for ${name} copied.` : "Couldn't copy here.");
+}
+
+function shareInvite(code) {
+  navigator.share({ title: "Discreto", text: "Here's your invite to Discreto, my private Gmail assistant.", url: inviteLink(code) }).catch(() => {});
+}
+
+let justInvited = null;
 async function loadPeople() {
-  if ($("people").hidden) return;
-  let got;
-  try { got = await api("/api/invites", { quiet: true }); } catch (err) { $("people-msg").textContent = err.message; return; }
+  if (!canManagePeople()) return;
+  const got = await api("/api/invites", { quiet: true });
+  const now = Date.now() / 1000;
+  const members = got.members.filter((x) => !x.removed);
+  const owners = got.owners || [];
+  const open = got.invites.filter((i) => i.state === "open" && i.expires > now);
+  const expired = got.invites.filter((i) => i.state === "expired" || (i.state === "open" && i.expires <= now));
+  const sum = $("people-summary");
+  sum.replaceChildren(
+    stat(owners.length + members.length, owners.length + members.length === 1 ? "person" : "people"),
+    stat(owners.length, owners.length === 1 ? "admin" : "admins"),
+    stat(members.length, "joined", members.length ? "ok" : ""),
+    stat(open.length, "invites pending", open.length ? "warn" : ""));
   const notes = [];
   if (!got.google) notes.push("Invited people connect Gmail through your Google client, which isn't set up here yet.");
   if (!got.storage_key_known) notes.push("Unlock storage from this page once, so invited people can open Discreto after a restart.");
+  if (got.limits) notes.push(`Up to ${got.limits.members} people and ${got.limits.invites} open invites.`);
   $("people-msg").textContent = notes.join(" ");
-  if (got.wake) $("wake-msg").textContent = "A start key is saved: invited people can start Discreto when it's stopped. Save an empty box to clear it.";
+  paintWake(got.wake);
+  $("count-people").hidden = !open.length;
+  $("count-people").textContent = open.length || "";
+
   const list = $("people-list");
   list.replaceChildren();
-  for (const m of got.members.filter((x) => !x.removed)) {
-    const li = el("li");
-    li.append(el("strong", m.label || "Someone"), el("span", ` joined ${since(m.created)}${m.open ? ", signed in now" : ""}`, "meta"));
+  for (const o of owners) {
+    list.append(personRow(o.you ? `${o.user} (you)` : o.user, [["Admin", "c-info"]],
+      o.gmail ? `Gmail: ${o.gmail}` : "Gmail not connected", []));
+  }
+  for (const m of members) {
     const rm = button("Remove", () => {}, "link");
     armTwoTaps(rm, "Tap again to remove", async () => {
       try { await api(`/api/members/${m.uid}`, { method: "DELETE" }); showToast(`${m.label || "They"} can't sign in any more.`); }
       catch (err) { showToast(err.message); }
       loadPeople();
     });
-    li.append(rm);
-    list.append(li);
+    const chips = [["Joined", "c-ok"]];
+    if (m.open) chips.push(["Signed in now", ""]);
+    list.append(personRow(m.label || "Someone", chips,
+      `Joined ${since(m.created)} · ${m.gmail ? `Gmail: ${m.gmail}` : "Gmail not connected yet"}`, [rm]));
   }
-  const now = Date.now() / 1000;
-  for (const i of got.invites.filter((x) => x.state === "open" && x.expires > now)) {
-    const li = el("li");
-    li.append(el("strong", i.label || "Invite"), el("span", ` invite open until ${since(i.expires)}`, "meta"));
-    li.append(button("Cancel", async () => {
-      try { await api(`/api/invites/${i.id}`, { method: "DELETE" }); } catch (err) { showToast(err.message); }
+  for (const i of open) {
+    const name = i.label || "Invite";
+    const actions = [];
+    if (i.code) {
+      actions.push(iconButton(ICON_LINK, `Copy ${name}'s invite link`, () => copyInvite(i.code, name)));
+      if (navigator.share) actions.push(iconButton(ICON_SHARE, `Share ${name}'s invite link`, () => shareInvite(i.code)));
+    } else {
+      // Made before links were kept: a new link takes its place.
+      actions.push(button("New link", async () => {
+        try {
+          await api(`/api/invites/${i.id}`, { method: "DELETE" });
+          const made = await api("/api/invites", { method: "POST", body: { label: i.label || "" } });
+          justInvited = made.id;
+          await copyInvite(made.code, name);
+        } catch (err) { showToast(err.message); }
+        loadPeople();
+      }, "link"));
+    }
+    actions.push(button("Cancel", async () => {
+      try { await api(`/api/invites/${i.id}`, { method: "DELETE" }); showToast(`Invite for ${name} cancelled.`); }
+      catch (err) { showToast(err.message); }
       loadPeople();
     }, "link"));
-    list.append(li);
+    const row = personRow(name, [["Pending", "c-warn"]],
+      `Invited ${since(i.created)} · link works until ${since(i.expires)}${i.code ? "" : " · tap New link to get a link to send"}`, actions);
+    if (i.id === justInvited) row.classList.add("fresh");
+    list.append(row);
   }
+  for (const i of expired.slice(0, 5)) {
+    list.append(personRow(i.label || "Invite", [["Expired", ""]], `Ran out ${since(i.expires)}`,
+      [button("Invite again", () => { $("people-name").value = i.label || ""; $("people-name").focus(); }, "link")]));
+  }
+}
+
+$("people-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const label = $("people-name").value.trim();
+  const b = e.submitter || $("people-form").querySelector("button");
+  b.disabled = true;
+  try {
+    const got = await api("/api/invites", { method: "POST", body: { label } });
+    $("people-name").value = "";
+    justInvited = got.id;
+    await loadPeople();
+    await copyInvite(got.code, label || "them");
+  } catch (err) { showToast(`No invite made: ${err.message}`); }
+  finally { b.disabled = false; }
+});
+
+// The start key: once saved it shows as saved, and the box comes back only to replace it.
+function paintWake(saved, editing = false) {
+  $("wake-saved").hidden = !saved || editing;
+  $("wake-form").hidden = saved && !editing;
+  $("wake-msg").textContent = saved
+    ? "Saved. Invited people can start Discreto when it's stopped. Their copy is locked with their passkey."
+    : "A Tinfoil admin key that can only deploy this instance lets invited people start Discreto when it's stopped.";
+}
+
+async function saveWake(key) {
+  const got = await api("/api/settings/wake", { method: "PUT", body: { key } });
+  $("wake-key").value = "";
+  paintWake(got.wake);
+  showToast(got.wake ? "Start key saved." : "Start key removed. Invited people can't start Discreto any more.");
 }
 
 $("wake-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const key = $("wake-key").value.trim();
-  try {
-    const got = await api("/api/settings/wake", { method: "PUT", body: { key } });
-    $("wake-key").value = "";
-    $("wake-msg").textContent = got.wake
-      ? "Saved. Invited people get it, locked with their passkey, the next time they sign in."
-      : "Cleared. Invited people can't start Discreto any more.";
-  } catch (err) { $("wake-msg").textContent = `Not saved: ${err.message}`; }
+  if (!key) { showToast("Paste the start key first."); return; }
+  const b = e.submitter || $("wake-form").querySelector("button");
+  b.disabled = true;
+  try { await saveWake(key); }
+  catch (err) { showToast(`Start key not saved: ${err.message}`); }
+  finally { b.disabled = false; }
+});
+$("wake-replace").addEventListener("click", () => { paintWake(true, true); $("wake-key").focus(); });
+armTwoTaps($("wake-remove"), "Tap again to remove", async () => {
+  try { await saveWake(""); } catch (err) { showToast(err.message); }
 });
 
-$("people").addEventListener("toggle", () => { if ($("people").open) loadPeople(); });
+// Settings (everyone): what is set up, how much they used and what Discreto did
 
-$("people-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const label = $("people-name").value.trim();
-  try {
-    const got = await api("/api/invites", { method: "POST", body: { label } });
-    $("people-url").textContent = inviteLink(got.code);
-    $("people-link").hidden = false;
-    $("people-share").hidden = !navigator.share;
-    $("people-name").value = "";
-    loadPeople();
-  } catch (err) { $("people-msg").textContent = `No invite made: ${err.message}`; }
-});
-$("people-copy").addEventListener("click", async () => {
-  showToast((await copyText($("people-url").textContent)) ? "Invite link copied." : "Couldn't copy. Select the link and copy it.");
-});
-$("people-share").addEventListener("click", () => {
-  navigator.share({ title: "Discreto", text: "Here's your invite to Discreto, my private Gmail assistant.", url: $("people-url").textContent }).catch(() => {});
-});
+function fmtBytes(n) {
+  if (n === null || n === undefined) return "unknown";
+  const u = ["bytes", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${i ? n.toFixed(n >= 10 ? 0 : 1) : n} ${u[i]}`;
+}
+const fmtNum = (n) => (n === null || n === undefined ? "?" : Number(n).toLocaleString());
+const fmtDay = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric" });
+
+function section(title, ...children) {
+  const sec = el("section", null, "panel");
+  sec.append(el("h3", title), ...children);
+  return sec;
+}
+
+function checkRow(ok, label, detail, action) {
+  const li = el("li", null, `check ${ok ? "ok" : "todo"}`);
+  li.append(el("span", ok ? "✓" : "○", "check-mark"));
+  const t = el("div");
+  t.append(el("strong", label));
+  if (detail) t.append(el("span", detail, "meta"));
+  li.append(t);
+  if (action) li.append(action);
+  return li;
+}
+
+// Bars for a series: each bar's height is its share of the largest, and its title the value.
+function bars(points, valueOf, labelOf, tip) {
+  const max = Math.max(1, ...points.map(valueOf));
+  const box = el("div", null, "bars");
+  for (const p of points) {
+    const v = valueOf(p);
+    const bar = el("span", null, "bar");
+    bar.style.setProperty("--h", `${Math.max(v ? 4 : 0, Math.round((100 * v) / max))}%`);
+    bar.title = tip(p);
+    box.append(bar);
+  }
+  const axis = el("div", null, "bars-axis meta");
+  if (points.length) axis.append(el("span", labelOf(points[0])), el("span", labelOf(points[points.length - 1])));
+  const wrap = el("div", null, "bars-wrap");
+  wrap.append(box, axis);
+  return wrap;
+}
+
+function hbars(rows) {
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  const box = el("div", null, "hbars");
+  for (const r of rows) {
+    const row = el("div", null, "hbar");
+    const fill = el("span", null, "hbar-fill");
+    fill.style.setProperty("--w", `${Math.round((100 * r.value) / max)}%`);
+    const track = el("span", null, "hbar-track");
+    track.append(fill);
+    row.append(el("span", r.label), track, el("span", fmtNum(r.value), "meta"));
+    box.append(row);
+  }
+  return box;
+}
+
+function factsList(rows) {
+  const dl = el("dl", null, "facts");
+  for (const [k, v] of rows) {
+    if (v === null || v === undefined || v === "") continue;
+    dl.append(el("dt", k), el("dd", v));
+  }
+  return dl;
+}
+
+const TYPE_NAMES = { primary: "Primary", social: "Social", promotions: "Promotions", updates: "Updates", forums: "Forums" };
+let mailboxPoll = null;
+
+function ageOf(oldest) {
+  if (!oldest) return "";
+  const days = (Date.now() - new Date(`${oldest}T00:00:00Z`).getTime()) / 86400000;
+  const years = days / 365.25;
+  return years >= 1 ? `${years.toFixed(years >= 10 ? 0 : 1)} years` : `${Math.max(1, Math.round(days / 30.4))} months`;
+}
+
+function mailboxSection(box, refresh = false) {
+  clearTimeout(mailboxPoll);
+  api(`/api/me/mailbox${refresh ? "?refresh=1" : ""}`, { quiet: true }).then((m) => {
+    box.replaceChildren(el("h3", "Your mailbox"));
+    if (m.status === "not connected") { box.append(el("p", "Connect Gmail to see your mailbox here.", "meta")); return; }
+    if (m.status === "measuring") {
+      box.append(el("p", "Counting your mail. This takes up to a minute the first time.", "meta"));
+      if (!$("tab-settings").hidden) mailboxPoll = setTimeout(() => mailboxSection(box), 5000);
+      return;
+    }
+    if (m.status === "error") { box.append(el("p", `Couldn't count your mail: ${m.error}`, "meta")); return; }
+    const head = el("div", null, "stat-row");
+    head.append(stat(fmtNum(m.total_messages), "emails in all"));
+    if (m.oldest) head.append(stat(ageOf(m.oldest), "since the oldest email"));
+    if (m.inbox) head.append(stat(fmtNum(m.inbox.messages), `in the inbox, ${fmtNum(m.inbox.unread)} unread`));
+    if (m.labels !== undefined) head.append(stat(fmtNum(m.labels), "labels"));
+    box.append(head);
+    const got = (m.received || []).filter((r) => r.messages !== null && r.messages !== undefined);
+    if (got.length) {
+      const total = got.reduce((a, r) => a + r.messages, 0);
+      box.append(el("strong", `Received, last ${got.length} months: ${fmtNum(total)}, about ${fmtNum(Math.round(total / got.length))} a month`, "sub"),
+        bars(got, (r) => r.messages,
+          (r) => new Date(`${r.month}-15T12:00:00Z`).toLocaleDateString([], { month: "short", year: "2-digit" }),
+          (r) => `${r.month}: ${fmtNum(r.messages)}`));
+    }
+    const types = Object.entries(m.types || {}).filter(([, v]) => typeof v === "number");
+    if (types.length) {
+      box.append(el("strong", "Kinds of mail, last 12 months", "sub"),
+        hbars(types.map(([k, v]) => ({ label: TYPE_NAMES[k] || k, value: v })).sort((a, b) => b.value - a.value)));
+    }
+    const st = m.storage;
+    box.append(factsList([
+      ["Oldest email", m.oldest ? new Date(`${m.oldest}T12:00:00Z`).toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" }) : ""],
+      ["Sent", fmtNum(m.sent)],
+      ["Spam", m.spam === null || m.spam === undefined ? "" : fmtNum(m.spam)],
+      ["Trash", m.trash === null || m.trash === undefined ? "" : fmtNum(m.trash)],
+      ["Google storage", st ? `${fmtBytes(st.used_mb * 1048576)} of ${fmtBytes(st.limit_mb * 1048576)}${st.used_percent !== null ? ` (${st.used_percent}%)` : ""}, shared with Drive and Photos` : ""],
+    ]));
+    const foot = el("p", `Counted ${m.age_s ? `${duration(m.age_s)} ago` : "just now"}, read only. `, "meta");
+    foot.append(button("Count again", () => { box.replaceChildren(el("h3", "Your mailbox"), el("p", "Counting...", "meta")); mailboxSection(box, true); }, "link"));
+    box.append(foot);
+  }).catch((err) => { box.replaceChildren(el("h3", "Your mailbox"), el("p", err.message, "meta")); });
+}
+
+async function loadSettings() {
+  const body = $("settings-body");
+  const s = await api("/api/me/settings", { quiet: true });
+  body.replaceChildren();
+  const owner = s.role !== "member";
+
+  // Account
+  const acct = el("div", null, "person-name");
+  acct.append(el("strong", s.label || s.user), el("span", owner ? "Admin" : "Invited", `chip ${owner ? "c-info" : ""}`));
+  const acctFacts = [["Signs in with", owner ? "Access token, kept with your passkey" : "Your passkey"]];
+  if (!owner && s.joined) acctFacts.push(["Joined", since(s.joined)]);
+  body.append(section("Account", acct, factsList(acctFacts)));
+
+  // What is set up
+  const setup = s.setup || {};
+  const checks = el("ul", null, "checks");
+  const gm = setup.gmail || {};
+  let connect = null;
+  if (!gm.connected && !owner) connect = button("Connect Gmail", () => $("gs-connect").click(), "primary");
+  checks.append(checkRow(gm.connected, "Gmail", gm.connected
+    ? `${gm.email || "Connected"} · ${gm.changes ? "can sort and tidy, with your approval" : "read only"} · via ${gm.via}` : "Not connected", connect));
+  const storageOk = setup.storage === "unlocked";
+  checks.append(checkRow(storageOk, "Encrypted storage",
+    storageOk ? "Unlocked" : setup.storage === "locked" ? "Locked: unlock it to use Discreto" : setup.storage || "Unknown"));
+  checks.append(checkRow(true, "Passkey", owner ? "Opens your keys on this device" : "Your data is encrypted with it"));
+  if (owner) {
+    const toPeople = () => showTab("people");
+    checks.append(checkRow(setup.start_key, "Start key for invited people", setup.start_key ? "Saved" : "Not set",
+      button(setup.start_key ? "People" : "Set it", toPeople, "link")));
+    checks.append(checkRow(setup.google_client, "Google sign-in for invited people", setup.google_client ? "Set up" : "Not set up"));
+  }
+  body.append(section("What's set up", checks));
+  if (owner) {
+    const p = el("p", null, "meta");
+    p.append("Invites, who has joined and the start key are on ", button("People", () => showTab("people"), "link"), ".");
+    body.lastChild.append(p);
+  }
+
+  // Mailbox
+  const mbox = el("section", null, "panel");
+  mbox.append(el("h3", "Your mailbox"), el("p", "Counting...", "meta"));
+  body.append(mbox);
+  mailboxSection(mbox);
+
+  // Mail actions
+  const acts = s.actions || [];
+  const actBox = el("div");
+  if (!acts.length) actBox.append(el("p", "Nothing yet. What you approve shows here.", "meta"));
+  else {
+    const t = el("table", null, "usage settings-table");
+    const hr = el("tr");
+    hr.append(el("th", "What"), el("th", "Times"), el("th", "Emails"));
+    t.append(hr);
+    for (const a of acts) {
+      const r = el("tr");
+      r.append(el("td", a.name), el("td", fmtNum(a.steps)), el("td", a.messages ? fmtNum(a.messages) : "·"));
+      t.append(r);
+    }
+    actBox.append(t);
+  }
+  body.append(section("What Discreto did in your mail", el("p", "Steps you approved that finished, not counting ones you undid.", "meta"), actBox));
+
+  // Model usage
+  const u = s.usage || { days: [], by_model: {}, totals: {} };
+  const tot = u.totals || {};
+  const useBox = el("div");
+  const row = el("div", null, "stat-row");
+  row.append(stat(fmtNum(tot.calls || 0), "model calls"),
+    stat(fmtTokens((tot.tokens_in || 0) + (tot.tokens_out || 0)), "tokens"),
+    stat(fmtNum(tot.scanned || 0), "emails triaged"));
+  if (tot.cost_usd) row.append(stat(`$${tot.cost_usd.toFixed(2)}`, "model cost"));
+  useBox.append(row);
+  if ((u.days || []).some((d) => d.calls)) {
+    useBox.append(el("strong", "Tokens per day, last 30 days", "sub"),
+      bars(u.days, (d) => d.tokens, (d) => fmtDay(d.day), (d) => `${fmtDay(d.day)}: ${fmtNum(d.calls)} calls, ${fmtTokens(d.tokens)} tokens`));
+  }
+  const models = Object.entries(u.by_model || {}).sort((a, b) => (b[1].tokens_in + b[1].tokens_out) - (a[1].tokens_in + a[1].tokens_out));
+  if (models.length) {
+    const t = el("table", null, "usage settings-table");
+    const hr = el("tr");
+    hr.append(el("th", "Model"), el("th", "Calls"), el("th", "In"), el("th", "Out"));
+    t.append(hr);
+    for (const [name, m] of models) {
+      const r = el("tr");
+      r.append(el("td", name), el("td", fmtNum(m.calls)), el("td", fmtTokens(m.tokens_in)), el("td", fmtTokens(m.tokens_out)));
+      t.append(r);
+    }
+    useBox.append(t);
+  }
+  useBox.append(el("p", u.since ? `Counted since ${fmtDay(u.since)}. Only totals are kept, never what was said.` : "Counting starts with this version. Only totals are kept, never what was said.", "meta"));
+  body.append(section("Model use", useBox));
+
+  // Storage
+  const storeFacts = [["Your data on Discreto", fmtBytes(s.data_bytes)]];
+  if (s.volume) storeFacts.push(["Encrypted volume", `${fmtBytes(s.volume.used_bytes)} used of ${fmtBytes(s.volume.total_bytes)}`]);
+  body.append(section("Storage", factsList(storeFacts)));
+
+  // About
+  body.append(section("About", factsList([
+    ["Version", `Discreto ${releaseName()}`],
+    ["Deployed", deployedAt ? new Date(deployedAt).toLocaleString() : ""],
+    ["Server", runInfo && runInfo.version ? `v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}` : ""],
+  ])));
+}
+
+$("settings-btn").addEventListener("click", () => showTab("settings"));
+
+// A faint line with the attested release and when it was published.
+let deployedAt = null;
+function releaseName() {
+  const tag = verifyDoc && verifyDoc.releaseTag;
+  return tag ? (tag.startsWith("v") ? tag : `v${tag}`) : `v${PAGE_VERSION}`;
+}
+
+async function paintWatermark() {
+  const tag = verifyDoc && verifyDoc.releaseTag;
+  const repo = (verifyDoc && verifyDoc.configRepo) || CONFIG_REPO;
+  const draw = () => {
+    $("watermark").textContent = `Discreto ${releaseName()}${deployedAt ? ` · deployed ${new Date(deployedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""}`;
+  };
+  draw();
+  if (!tag || !/^[\w.-]+$/.test(tag) || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
+  const cacheKey = `discreto.deployed.${tag}`;
+  try { deployedAt = localStorage.getItem(cacheKey); } catch {}
+  if (!deployedAt) {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, { headers: { Accept: "application/vnd.github+json" } });
+      if (res.ok) {
+        const r = await res.json();
+        if (typeof r.published_at === "string" && !Number.isNaN(Date.parse(r.published_at))) {
+          deployedAt = r.published_at;
+          try { localStorage.setItem(cacheKey, deployedAt); } catch {}
+        }
+      }
+    } catch {}
+  }
+  draw();
+}
 
 const SKIP_PUBLISHED = "discreto.skipPublished";
 armTwoTaps($("login-forget"), "Tap again to forget the keys", () => {
@@ -1206,8 +1589,8 @@ armTwoTaps($("login-forget"), "Tap again to forget the keys", () => {
 async function offerPasskey() {
   const box = $("passkey-offer");
   if (SHARED || hasVault() || localStorage.getItem("discreto.passkeyDeclined") || !(await passkeysAvailable())) return;
-  $("passkey-offer-text").textContent = `Sign in with ${BIO} next time? Your keys get locked with a passkey on this device.`;
-  $("passkey-save").textContent = `Use ${BIO}`;
+  $("passkey-offer-text").textContent = `Sign in with a passkey next time? Your keys get locked with it, and ${BIO} opens it.`;
+  $("passkey-save").textContent = "Save with passkey";
   // The one setup should also reach other devices, which takes the GitHub token.
   $("passkey-gh").placeholder = `GitHub token, so your other devices get ${BIO} too`;
   $("passkey-gh").hidden = Boolean(githubMem || ghSaved());
@@ -1258,7 +1641,7 @@ $("passkey-save").addEventListener("click", async () => {
   sessionStorage.removeItem(GITHUB_KEY);
   $("passkey-offer").hidden = true;
   $("passkey-gh").value = "";
-  showToast(`Saved. Next time, sign in with ${BIO}.`);
+  showToast("Saved. Next time, sign in with your passkey.");
   saveVault();
   offerGithub();
 });
@@ -1375,17 +1758,23 @@ function alertLine(text) {
 
 // Tabs
 
-const loaders = { cards: loadCards, approvals: loadApprovals, memory: loadMemory, log: loadLog };
+const loaders = { cards: loadCards, approvals: loadApprovals, memory: loadMemory, log: loadLog,
+  people: loadPeople, settings: loadSettings };
 
+// The tabs the iPhone app's own tab bar shows. People and Settings open from the rail, the
+// gear and the Settings page, so the app's bar stays as it is.
 const TABS = ["chat", "cards", "approvals", "memory", "log"];
-const tabFromHash = () => { const h = location.hash.slice(1); return TABS.includes(h) ? h : "chat"; };
+const PAGES = [...TABS, "people", "settings"];
+const tabFromHash = () => { const h = location.hash.slice(1); return PAGES.includes(h) ? h : "chat"; };
 
 // The open tab lives in the address (#approvals), so a reload or a shared link opens the same tab.
 function showTab(name) {
+  if (name === "people" && !canManagePeople()) name = "settings";
   // Every tab shares the page's scroll: a newly opened tab starts at its top (Chat at its end).
   const changed = $(`tab-${name}`).hidden;
   if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "chat" ? location.pathname + location.search : `#${name}`);
   document.querySelectorAll("nav button[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  $("settings-btn").classList.toggle("active", name === "settings");
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== `tab-${name}`; });
   if (changed) { if (name === "chat") scrollToEnd(); else window.scrollTo(0, 0); }
   clearError(name);
@@ -3786,12 +4175,14 @@ function verifySection(g, doc) {
 function renderVerify() {
   const body = $("verify-body");
   const doc = verifyDoc || {};
-  const ok = Boolean(doc.securityVerified);
-  $("verify-title").textContent = ok ? "Enclave verified" : "Enclave not verified";
+  const ok = verifiedOk && Boolean(doc.securityVerified);
+  const notYet = !ok && !verifyDoc && !verifyError;
+  $("verify-title").textContent = ok ? "Enclave verified" : notYet ? "Not checked yet" : "Enclave not verified";
   body.replaceChildren();
-  const banner = el("div", null, `vd-banner ${ok ? "ok" : "bad"}`);
+  const banner = el("div", null, `vd-banner ${ok ? "ok" : notYet ? "" : "bad"}`);
   banner.append(el("p", ok
     ? "Discreto runs in a hardware enclave. This page sent nothing until the checks below passed."
+    : notYet ? "Discreto isn't running, so there's no enclave to check yet. This page checks it before it sends anything or lets you sign in."
     : `This page did not send anything to Discreto, because a check failed${verifyError ? `: ${verifyError}` : "."}`));
   if (platformName(doc)) banner.append(el("p", `Hardware attested by: ${platformName(doc)}`, "vd-hw"));
   body.append(banner, privacyExplainer());
@@ -3830,12 +4221,21 @@ const phoneTop = document.createElement("div");
 phoneTop.className = "phone-top";
 phoneTop.hidden = true;
 document.querySelector("#app .content").prepend(phoneTop);
+// The gear and pause sit together at the right of the slim top bar.
+const phoneEnd = document.createElement("div");
+phoneEnd.className = "phone-end";
+phoneTop.append(phoneEnd);
+// Before sign-in the same shield sits in the page's top bar, so it looks the same before
+// and after.
 function placeRail() {
   const phone = phoneWidth.matches && !inApp;
   const rail = document.querySelector("#app .rail");
   document.documentElement.classList.toggle("phone-tabs", phone);
-  if (phone) phoneTop.append($("verify-btn"), $("pause"));
-  else { rail.prepend($("verify-btn")); rail.append($("pause")); }
+  if ($("app").hidden) $("topbar").append($("verify-btn"));
+  else if (phone) phoneTop.prepend($("verify-btn"));
+  else rail.prepend($("verify-btn"));
+  if (phone) phoneEnd.append($("settings-btn"), $("pause"));
+  else rail.append($("settings-btn"), $("pause"));
   phoneTop.hidden = !phone;
 }
 placeRail();
@@ -3854,7 +4254,7 @@ document.addEventListener("focusout", () => setTimeout(() => {
 if (inApp) {
   document.documentElement.classList.add("in-ios-app");
   globalThis.discretoShell = Object.freeze({
-    showTab(name) { if (!$("app").hidden && TABS.includes(name)) showTab(name); },
+    showTab(name) { if (!$("app").hidden && PAGES.includes(name)) showTab(name); },
     // A new chat with the question typed in. It waits for Send, so nothing goes out unseen.
     // A half-typed message is kept, in its chat: the question goes after it, on a new line.
     ask(text) {
@@ -3911,7 +4311,6 @@ async function paintRemember() {
   if (!memberHere && !localStorage.getItem(SKIP_PUBLISHED)) adoptVault(bootVault = await publishedVault(CONFIG_REPO));
   if (!(await up)) { if (memberHere) showMemberStopped(); else showStopped(); return; }
   if (!(await verify())) return;
-  for (const b of document.querySelectorAll("button.bio")) b.textContent = `Unlock with ${BIO}`;
   await paintRemember();
   if (INVITE) showInvite();
   else if (memberHere && !token) showMemberLogin(true);

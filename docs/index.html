@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=33">
+  <link rel="stylesheet" href="styles.css?v=34">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -21,20 +21,23 @@
   <link rel="modulepreload" href="member.js?v=2">
 </head>
 <body>
-  <header id="topbar">
-    <span id="verify" class="badge pending">Checking enclave...</span>
-  </header>
+  <header id="topbar"></header>
   <p id="idle-note" class="meta"></p>
   <div id="restart-banner" class="banner" hidden>Discreto is restarting. This page reconnects by itself when it's back.</div>
 
-  <section id="login" hidden>
+  <section id="login" class="signin" hidden>
+    <div class="brand">
+      <img src="logo.svg" alt="" width="72" height="72">
+      <h1>Discreto</h1>
+      <p class="meta">Your private Gmail assistant, in a verified enclave.</p>
+    </div>
     <div id="login-passkey-box" class="unlock" hidden>
-      <button type="button" id="login-passkey" class="primary big bio">Unlock with Touch ID</button>
+      <button type="button" id="login-passkey" class="primary big">Sign in with passkey</button>
       <p id="login-passkey-msg" class="meta" hidden></p>
       <button type="button" id="login-other" class="link">Other ways to sign in</button>
     </div>
     <div id="login-manual">
-      <p>The enclave passed verification. Sign in.</p>
+      <p class="meta">Sign in with your access token.</p>
       <form id="login-form">
         <input id="token" type="password" autocomplete="off" placeholder="Access token" required>
         <label><input id="remember" type="checkbox"> Remember on this device, unencrypted</label>
@@ -44,7 +47,7 @@
       <button type="button" id="login-member" class="link">I was invited: sign in with my passkey</button>
     </div>
     <div id="member-login" class="unlock" hidden>
-      <button type="button" id="member-passkey" class="primary big">Sign in with your passkey</button>
+      <button type="button" id="member-passkey" class="primary big">Sign in with passkey</button>
       <p id="member-msg" class="meta" hidden></p>
       <button type="button" id="member-owner" class="link">Sign in as the owner instead</button>
     </div>
@@ -65,7 +68,11 @@
     <p id="invite-msg" class="meta" role="status"></p>
   </section>
 
-  <section id="stopped" hidden>
+  <section id="stopped" class="signin" hidden>
+    <div class="brand">
+      <img src="logo.svg" alt="" width="72" height="72">
+      <h1>Discreto</h1>
+    </div>
     <p id="stopped-msg">Discreto is stopped to save cost. Starting it takes about a minute.</p>
     <form id="start-form">
       <input id="gh-token" type="password" autocomplete="off" placeholder="GitHub token">
@@ -88,7 +95,9 @@
       <button data-tab="approvals" title="Approvals"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="rail-label">Approvals</span><span class="count" id="count-approvals" hidden></span></button>
       <button data-tab="memory" title="Memory"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12.7V19h8v-3.3A7 7 0 0 0 12 3z"/><path d="M9 22h6"/></svg><span class="rail-label">Memory</span><span class="count dot" id="count-memory" hidden></span></button>
       <button data-tab="log" title="Log"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span class="rail-label">Log</span><span class="count" id="count-log" hidden></span></button>
+      <button data-tab="people" id="people-tab" title="People" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/></svg><span class="rail-label">People</span><span class="count info" id="count-people" hidden></span></button>
       <span class="rail-grow"></span>
+      <button type="button" id="settings-btn" class="rail-gear" title="Settings" aria-label="Settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
       <button type="button" id="pause" class="rail-pause" title="Pause agents" aria-label="Pause agents" aria-pressed="false"><svg class="ico ico-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><svg class="ico ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>
     </nav>
     <div class="content">
@@ -111,7 +120,7 @@
     </section>
     <section id="storage" hidden>
       <div id="storage-bio" class="unlock" hidden>
-        <button type="button" id="storage-passkey" class="primary big bio">Unlock with Touch ID</button>
+        <button type="button" id="storage-passkey" class="primary big">Unlock with passkey</button>
         <button type="button" id="storage-other" class="link">Enter the storage key instead</button>
       </div>
       <p id="storage-msg">Discreto's saved data is locked. Enter your storage key to unlock it.</p>
@@ -204,27 +213,6 @@
       </form>
       <input id="memory-q" type="search" placeholder="Search what I know">
       <ul id="memory"></ul>
-      <details id="people" class="import" hidden>
-        <summary class="meta">Share Discreto</summary>
-        <p class="meta">Invite someone to use Discreto with their own Gmail. Their data is encrypted with their own passkey, so you can't read it, and they can't see yours.</p>
-        <form id="people-form">
-          <input id="people-name" type="text" placeholder="Their name" maxlength="60" autocomplete="off">
-          <button type="submit">Make an invite link</button>
-        </form>
-        <div id="people-link" hidden>
-          <p class="meta">Send them this link yourself. It works once, for 7 days.</p>
-          <pre id="people-url"></pre>
-          <button type="button" id="people-copy">Copy</button>
-          <button type="button" id="people-share" hidden>Share</button>
-        </div>
-        <form id="wake-form">
-          <input id="wake-key" type="password" autocomplete="off" placeholder="Start key for invited people">
-          <button type="submit">Save</button>
-        </form>
-        <p id="wake-msg" class="meta">A Tinfoil admin key that can only deploy this instance lets invited people start Discreto when it's stopped.</p>
-        <p id="people-msg" class="meta"></p>
-        <ul id="people-list" class="people-list"></ul>
-      </details>
       <details id="import-box" class="import">
         <summary class="meta">Import saved data from an old volume</summary>
         <p class="meta">A Discreto database file (.sqlite3) from an old volume. It goes only to the verified enclave and is merged into your saved data. Unlock storage first.</p>
@@ -232,6 +220,40 @@
         <button type="button" id="import-go" disabled>Import</button>
         <p id="import-msg" class="meta"></p>
       </details>
+    </div>
+
+    <div id="tab-people" class="tab" hidden>
+      <h2 class="tab-title">People</h2>
+      <p class="meta intro">Who can use this Discreto. Everyone has their own Gmail and their own data, encrypted with their own passkey: you can't read theirs, and they can't see yours.</p>
+      <div id="people-summary" class="stat-row"></div>
+      <p id="people-msg" class="meta"></p>
+      <ul id="people-list" class="people-list"></ul>
+      <section class="panel">
+        <h3>Invite someone</h3>
+        <form id="people-form" class="row-form">
+          <input id="people-name" type="text" placeholder="Their name" maxlength="60" autocomplete="off">
+          <button type="submit" class="primary">Make an invite link</button>
+        </form>
+        <p class="meta">You send the link yourself. It works once, for 7 days.</p>
+      </section>
+      <section class="panel" id="wake-panel">
+        <h3>Start key</h3>
+        <p id="wake-msg" class="meta">A Tinfoil admin key that can only deploy this instance lets invited people start Discreto when it's stopped.</p>
+        <div id="wake-saved" class="saved-row" hidden>
+          <span class="chip c-ok">Saved</span>
+          <button type="button" id="wake-replace" class="link">Replace</button>
+          <button type="button" id="wake-remove" class="link">Remove</button>
+        </div>
+        <form id="wake-form" class="row-form">
+          <input id="wake-key" type="password" autocomplete="off" placeholder="Tinfoil start key (admin_…)">
+          <button type="submit">Save</button>
+        </form>
+      </section>
+    </div>
+
+    <div id="tab-settings" class="tab" hidden>
+      <h2 class="tab-title">Settings</h2>
+      <div id="settings-body"></div>
     </div>
 
     <div id="tab-log" class="tab" hidden>
@@ -254,6 +276,8 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=77"></script>
+  <p id="watermark" class="watermark" aria-hidden="true"></p>
+
+  <script type="module" src="app.js?v=78"></script>
 </body>
 </html>
