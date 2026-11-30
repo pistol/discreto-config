@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.86";
+const PAGE_VERSION = "0.0.87";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -83,7 +83,11 @@ function when(ts) {
   return new Date(ts * 1000).toLocaleString();
 }
 
-const RESTARTING = "Discreto is restarting. Try again in a minute; this page reconnects by itself.";
+// A dropped connection (a phone switching apps, no signal) looks the same as a restart from
+// here, so the words say only what the page knows. Discreto's own 503 says when it's updating.
+const RESTARTING = "Can't reach Discreto right now. This page reconnects by itself.";
+const UNREACHABLE_BANNER = "Can't reach Discreto right now. This page reconnects by itself when it's back.";
+const UPDATING_BANNER = "Discreto is updating. This page reconnects by itself when it's back.";
 // The request was cut off (no signal, a restart): it may still have reached Discreto.
 function cutOff() {
   const err = new Error(RESTARTING);
@@ -180,11 +184,11 @@ async function apiCall(path, { method = "GET", body, quiet = false } = {}) {
     throw new Error("Your token was not accepted.");
   }
   if ([502, 503, 504].includes(res.status)) {
-    if (!quiet) watchRestart();
     // Discreto's own refusal (stopping, pausing for an update) has a detail: the request
     // never ran, so it isn't a cut-off one to follow.
     let said = null;
     try { said = (await res.clone().json()).detail; } catch {}
+    if (!quiet) watchRestart(typeof said === "string" && /update/i.test(said) ? UPDATING_BANNER : UNREACHABLE_BANNER);
     if (typeof said === "string" && said) {
       const err = new Error(`${said} (${res.status})`);
       err.status = res.status;
@@ -274,7 +278,8 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // While Discreto restarts (an update, or a crash), show one banner and reconnect when it's back.
 // Still down after two minutes means it stopped (an idle stop): offer Start instead.
 let restartWatch = null;
-function watchRestart() {
+function watchRestart(words = UNREACHABLE_BANNER) {
+  $("restart-banner").textContent = words;
   if (restartWatch) return;
   $("restart-banner").hidden = false;
   // Down for two minutes while online, by two checks at least that far apart, means it
@@ -420,7 +425,8 @@ async function start() {
   } catch (err) {
     // The sign-in box may be hidden (a saved token): show it, without asking for Face ID again.
     if ($("login").hidden && $("stopped").hidden) showLogin(false);
-    alertLine(err.message);
+    // The banner already says Discreto can't be reached or is updating: say it once.
+    if (!(err.cutOff || [502, 503, 504].includes(err.status))) alertLine(err.message);
     return;
   }
   $("login").hidden = true;
@@ -1786,6 +1792,8 @@ function armTwoTaps(b, armedText, run) {
 }
 
 function alertLine(text) {
+  // The same line twice (two tries that failed alike) shows once.
+  if ([...$("login").querySelectorAll(":scope > p[role=alert]")].some((q) => q.textContent === text)) return;
   const p = el("p", text, "meta");
   p.setAttribute("role", "alert");
   $("login").prepend(p);
@@ -2189,7 +2197,13 @@ function placeModelMenu() {
     const pick = menu.parentElement.getBoundingClientRect();
     menu.style.width = `${vw - 24}px`;
     menu.style.right = `${pick.right - (vw - 12)}px`;
-  } else { menu.style.width = ""; menu.style.right = ""; }
+  } else {
+    // A tablet or a narrow desktop window: keep the wider menu fully on screen.
+    menu.style.width = ""; menu.style.right = "";
+    const box = menu.getBoundingClientRect();
+    const shift = box.left < 12 ? 12 - box.left : box.right > vw - 12 ? (vw - 12) - box.right : 0;
+    if (shift) menu.style.right = `${parseFloat(getComputedStyle(menu).right) - shift}px`;
+  }
 }
 window.addEventListener("resize", placeModelMenu);
 function closeModelMenu() {
@@ -2280,7 +2294,7 @@ async function copyChat() {
   showToast((await copyText(text)) ? "Copied the conversation." : "Couldn't copy here.");
 }
 
-function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true } = {}) {
+function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true, files = null, promptFiles = null } = {}) {
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
   div.copyText = text;
   if (who === "assistant" && trace?.length) {
@@ -2290,7 +2304,8 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
     d.append(el("summary", usage?.ms ? `Thought for ${Math.max(1, Math.round(usage.ms / 1000))}s` : "Thought process"), el("div", thinking, "thought-body"));
     div.append(d);
   }
-  div.append(who === "assistant" ? renderMarkdown(text) : el("span", text, "bubble"));
+  if (who !== "assistant" && files?.length) div.append(fileChips(files));
+  if (who === "assistant" || text) div.append(who === "assistant" ? renderMarkdown(text) : el("span", text, "bubble"));
   // A model with a caveat says so under every reply it wrote, not just in the menu.
   for (const c of usage?.caveats || []) div.append(el("div", c, "caveat"));
   if (approvals) div.append(button(`Open Approvals (${approvals} waiting)`, () => showTab("approvals"), "link"));
@@ -2311,7 +2326,7 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
     if (!failed) $("messages").querySelectorAll(".msg-act.retry:not(.keep)").forEach((b) => b.remove());
     const retry = msgAction("Retry", RETRY_ICON, () => {
       if ($("chat-send").disabled) { showToast("Wait for the reply in progress."); return; }
-      sendChat(prompt);
+      sendChat(prompt, promptFiles || []);
     });
     retry.classList.add("retry");
     if (failed) retry.classList.add("keep");
@@ -2567,8 +2582,9 @@ function dropTurn(turn) {
   saveChat();
 }
 
-async function sendChat(message) {
-  addMessage("user", message);
+async function sendChat(message, files = takeAttachments()) {
+  addMessage("user", message, { files });
+  const sent = files.map(({ name, type, data }) => ({ name, type, data }));
   paintPersona(); // picked before the first message, fixed after it
   setThinking(true);
   const { model, effort } = currentPick();
@@ -2586,14 +2602,14 @@ async function sendChat(message) {
   let resumed = false;
   try {
     const body = incog
-      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId }
-      : { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId };
+      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId, attachments: sent }
+      : { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, attachments: sent };
     const out = await api("/api/chat", { method: "POST", body });
     unfollow();
     pendingMsg.remove();
     if (gen !== chatGen) { dropTurn(turn); return; } // switched to another conversation meanwhile
     if (incog) {
-      incogTurns.push({ role: "user", content: message }, { role: "assistant", content: out.reply || "" });
+      incogTurns.push({ role: "user", content: message, attachments: sent }, { role: "assistant", content: out.reply || "" });
     } else {
       chatId = out.chat_id;
       rememberPick(chatId); // a model picked before the first message belongs to this chat
@@ -2606,7 +2622,7 @@ async function sendChat(message) {
     const n = (out.pending_approvals || []).length;
     noteSpeed(out.usage, turn);
     addMessage("assistant", out.reply || "(no reply)", { approvals: n, usage: summarizeUsage(out),
-      thinking: out.thinking || "", trace: out.trace || null, prompt: message });
+      thinking: out.thinking || "", trace: out.trace || null, prompt: message, promptFiles: files });
     setContext(out.usage);
     if (n) refreshBadges();
     loadDecisions();
@@ -2617,7 +2633,7 @@ async function sendChat(message) {
     // Cut off (no signal, the app switched away, a restart): Discreto may still be answering,
     // or have answered. Follow the turn and show the reply, rather than asking to run it twice.
     if (err.cutOff && incog) {
-      addMessage("assistant", "The connection dropped before the reply came back. Incognito replies aren't saved anywhere, so ask again.", { cls: "error", prompt: message });
+      addMessage("assistant", "The connection dropped before the reply came back. Incognito replies aren't saved anywhere, so ask again.", { cls: "error", prompt: message, promptFiles: files });
       return;
     }
     if (err.cutOff) { resumed = true; resumeTurn(chatId, turn, message); return; }
@@ -2627,7 +2643,7 @@ async function sendChat(message) {
     if (err.status === 409 && /paused/.test(err.message)) {
       paintPause(true);
       addMessage("assistant", "Agents are paused. Tap the play button at the top to resume them, then Retry.", { cls: "error", prompt: message });
-    } else addMessage("assistant", err.message, { cls: "error", prompt: message });
+    } else addMessage("assistant", err.message, { cls: "error", prompt: message, promptFiles: files });
   } finally {
     if (gen === chatGen && !resumed) setThinking(false);
   }
@@ -2764,7 +2780,8 @@ async function openChat(id) {
     if (m.who === "assistant") noteSpeed(m.usage, `${chat.id}:${m.ts}`);
     if (m.who === "user") asked = m.text;
     addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
-      trace: m.trace || null, prompt: m.who === "assistant" ? asked : "", scroll: false });
+      trace: m.trace || null, prompt: m.who === "assistant" ? asked : "", scroll: false,
+      files: Array.isArray(m.files) ? m.files : null });
     if (m.who === "assistant" && m.usage) setContext(m.usage);
   }
   scrollToEnd(); // once, not per message: each scroll forces a layout
@@ -3050,11 +3067,115 @@ $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("chat-input");
   const message = input.value.trim();
-  if (!message || $("chat-send").disabled) return;
+  if ((!message && !attachments.length) || $("chat-send").disabled) return;
   input.value = "";
   autoGrow();
   sendChat(message);
 });
+
+// Attachments: images and PDFs, from the + menu, drag and drop or paste. Images are made smaller
+// here first. They go to Discreto with the message; a saved chat keeps them with the conversation
+// on its encrypted volume, an incognito chat keeps them in this page only.
+const CLIP_ICON = ["M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"];
+const ATTACH_MAX = 8, FILE_MAX = 20 * 1024 * 1024, IMAGE_SIDE = 2048;
+let attachments = []; // [{ name, type, data (base64), size, thumb }]
+
+const asBase64 = (blob) => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",", 2)[1] || "");
+  r.onerror = () => fail(r.error);
+  r.readAsDataURL(blob);
+});
+
+async function readAttachment(file) {
+  if (file.type === "application/pdf") {
+    if (file.size > FILE_MAX) throw new Error(`${file.name} is over 20 MB`);
+    return { name: file.name, type: file.type, data: await asBase64(file), size: file.size, thumb: null };
+  }
+  if (!file.type.startsWith("image/")) throw new Error(`${file.name}: only images and PDFs can be attached`);
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error(`${file.name}: this browser can't open that image`); }
+  const scale = Math.min(1, IMAGE_SIDE / Math.max(bmp.width, bmp.height));
+  let blob = file, type = file.type;
+  if (scale < 1 || file.size > 1.5 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(type)) {
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    blob = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85));
+    type = "image/jpeg";
+  }
+  bmp.close?.();
+  if (!blob || blob.size > FILE_MAX) throw new Error(`${file.name} is too big`);
+  const name = type === file.type ? file.name : file.name.replace(/\.[^.]+$/, "") + ".jpg";
+  return { name, type, data: await asBase64(blob), size: blob.size, thumb: URL.createObjectURL(blob) };
+}
+
+async function addAttachments(list) {
+  for (const file of Array.from(list || [])) {
+    if (attachments.length >= ATTACH_MAX) { showToast(`Up to ${ATTACH_MAX} files a message.`); break; }
+    try { attachments.push(await readAttachment(file)); } catch (err) { showToast(err.message); }
+  }
+  paintAttachments();
+  $("chat-input").focus();
+}
+
+function takeAttachments() {
+  const out = attachments;
+  attachments = [];
+  paintAttachments();
+  return out;
+}
+
+function fileChips(files, onRemove = null) {
+  const row = el("div", null, "file-chips");
+  files.forEach((f, i) => {
+    const chip = el("span", null, "file-chip");
+    if (f.thumb) {
+      const img = document.createElement("img");
+      img.src = f.thumb;
+      img.alt = "";
+      chip.append(img);
+    } else chip.append(icon(f.type === "application/pdf" ? ["M7 3h7l5 5v13H7z", "M14 3v5h5"] : CLIP_ICON));
+    chip.append(el("span", f.name, "file-name"));
+    if (onRemove) {
+      const x = button("", () => onRemove(i), "icon-btn file-x");
+      x.setAttribute("aria-label", `Remove ${f.name}`);
+      x.append(icon(["M6 6l12 12", "M18 6L6 18"]));
+      chip.append(x);
+    }
+    row.append(chip);
+  });
+  return row;
+}
+
+function paintAttachments() {
+  const box = $("attach-row");
+  box.replaceChildren();
+  box.hidden = !attachments.length;
+  if (attachments.length) box.append(fileChips(attachments, (i) => { attachments.splice(i, 1); paintAttachments(); }));
+}
+
+$("file-input").addEventListener("change", (e) => { addAttachments(e.target.files); e.target.value = ""; });
+$("chat-input").addEventListener("paste", (e) => {
+  const files = e.clipboardData?.files;
+  if (files?.length) { e.preventDefault(); addAttachments(files); }
+});
+{
+  const zone = $("tab-chat");
+  const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
+  let depth = 0;
+  zone.addEventListener("dragenter", (e) => { if (hasFiles(e)) { depth++; zone.classList.add("drop"); } });
+  zone.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; zone.classList.remove("drop"); } });
+  zone.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  zone.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    zone.classList.remove("drop");
+    addAttachments(e.dataTransfer.files);
+  });
+}
 
 // The + button: a new chat, or a new incognito one.
 function closeNewMenu() {
@@ -3064,6 +3185,8 @@ function closeNewMenu() {
 function openNewMenu() {
   const menu = $("new-menu");
   menu.replaceChildren(
+    menuRow([icon(CLIP_ICON), el("span", "Add photos or PDFs", "m-text")],
+      { onPick: () => { closeNewMenu(); $("file-input").click(); } }),
     menuRow([icon(["M12 5v14", "M5 12h14"]), el("span", "New chat", "m-text")],
       { onPick: () => { closeNewMenu(); startChat(); } }),
     menuRow([icon(INCOG_ICON), el("span", null, "m-text")], {

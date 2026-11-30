@@ -307,6 +307,10 @@ details.thought[open] summary::before { transform: rotate(90deg); }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; color: var(--fg2); }
 .model-menu.up { top: auto; bottom: calc(100% + 10px); }
 #tab-chat.is-empty .messages { flex: 0 0 auto; padding: 0; }
+/* The model picker is wider than the other menus so a model's price and speed fit on one line:
+   400px on a desktop, at most the screen less 24px on a tablet; a phone spans the screen (placeModelMenu). */
+#model-menu { width: 400px; max-width: calc(100vw - 24px); }
+#model-menu .m-meta { text-wrap: pretty; }
 @media (max-width: 560px) { .model-menu { right: -50px; width: min(320px, 92vw); font-size: 13px; } }
 .m-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; text-align: left; border: 0; border-radius: 10px; padding: 10px 12px; font: inherit; color: inherit; }
 .m-row:hover { background: hsl(0 0% 50% / .1); }
@@ -697,3 +701,16 @@ body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 .chat-head.incog .chat-head-k { color: var(--fg); font-weight: 600; }
 .chat-head.incog .chat-head-t { white-space: normal; }
 #persona-btn.on { color: var(--accent-fg); background: var(--accent); }
+
+/* Attachments: chips over the chat box and under a message, and the drop target. */
+.attach-row[hidden] { display: none; }
+.file-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.msg.user .file-chips { justify-content: flex-end; margin-bottom: 6px; }
+.file-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 4px 6px 4px 4px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--canvas); font-size: 13px; color: var(--fg2); }
+.file-chip img { width: 32px; height: 32px; object-fit: cover; border-radius: 6px; }
+.file-chip .ico { width: 18px; height: 18px; margin: 0 4px; }
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.file-x { width: 24px; height: 24px; padding: 0; }
+.file-x .ico { width: 14px; height: 14px; margin: 0; }
+#tab-chat.drop .composer { outline: 2px dashed var(--accent); outline-offset: 4px; }
