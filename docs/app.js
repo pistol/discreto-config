@@ -15,7 +15,7 @@ import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.72";
+const PAGE_VERSION = "0.0.73";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -212,8 +212,12 @@ async function api(path, opts = {}) {
   }
 }
 
+// Calls an idle open tab makes by itself (badge polls) aren't timed, so a tab left open sends
+// no report and never keeps Discreto awake.
+const TELE_SKIP = ["/api/summary", "/api/telemetry"];
+
 function teleCall(path, t0, status) {
-  if (tele.calls.length >= 300) return;
+  if (tele.calls.length >= 300 || TELE_SKIP.includes(path.split("?")[0])) return;
   tele.calls.push([path.split("?")[0], Math.round(performance.now() - t0), status]);
   teleSoon();
 }
@@ -232,9 +236,17 @@ function teleFlush() {
   clearTimeout(tele.timer);
   tele.timer = null;
   if (!session || (!tele.calls.length && !tele.errors.length && !tele.load)) return;
+  // A server before v0.0.71 has no telemetry route and counts even a refused call as use.
+  if (!teleServerOk()) { tele.calls.length = 0; tele.errors.length = 0; tele.load = null; return; }
   const body = { calls: tele.calls.splice(0), errors: tele.errors.splice(0) };
   if (tele.load) { body.load = tele.load; tele.load = null; }
   apiCall("/api/telemetry", { method: "POST", body, quiet: true }).catch(() => {}); // a flush cut off by a lock is no restart
+}
+
+function teleServerOk() {
+  const v = String(runInfo?.version || "").split(".").map(Number);
+  if (v.length !== 3 || v.some(isNaN)) return false;   // not known yet: wait, don't guess
+  return v[0] > 0 || v[1] > 0 || v[2] >= 71;
 }
 
 function teleLoad(firstData) {
