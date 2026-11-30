@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.88";
+const PAGE_VERSION = "0.0.89";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -533,7 +533,6 @@ async function refreshBadges() {
 
 // An update waiting on running work: one line saying what it waits for, read from /healthz
 // (which carries nothing private). Sign-in and reading keep working until it pauses.
-const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 function updateWaitWords(h) {
   if (!h) return "";
   if (h.freeze === "waiting_for_scan") return "An update is waiting for a mail scan to finish. Discreto works as usual until then.";
