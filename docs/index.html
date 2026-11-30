@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=34">
+  <link rel="stylesheet" href="styles.css?v=35">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -32,7 +32,7 @@
       <p class="meta">Your private Gmail assistant, in a verified enclave.</p>
     </div>
     <div id="login-passkey-box" class="unlock" hidden>
-      <button type="button" id="login-passkey" class="primary big">Sign in with passkey</button>
+      <button type="button" id="login-passkey" class="primary big pk">Sign in with passkey</button>
       <p id="login-passkey-msg" class="meta" hidden></p>
       <button type="button" id="login-other" class="link">Other ways to sign in</button>
     </div>
@@ -47,7 +47,7 @@
       <button type="button" id="login-member" class="link">I was invited: sign in with my passkey</button>
     </div>
     <div id="member-login" class="unlock" hidden>
-      <button type="button" id="member-passkey" class="primary big">Sign in with passkey</button>
+      <button type="button" id="member-passkey" class="primary big pk">Sign in with passkey</button>
       <p id="member-msg" class="meta" hidden></p>
       <button type="button" id="member-owner" class="link">Sign in as the owner instead</button>
     </div>
@@ -63,7 +63,7 @@
     </ol>
     <form id="invite-form">
       <input id="invite-name" type="text" autocomplete="given-name" placeholder="Your first name" maxlength="60">
-      <button type="submit" id="invite-go" class="primary big">Create my passkey</button>
+      <button type="submit" id="invite-go" class="primary big pk">Create my passkey</button>
     </form>
     <p id="invite-msg" class="meta" role="status"></p>
   </section>
@@ -78,7 +78,7 @@
       <input id="gh-token" type="password" autocomplete="off" placeholder="GitHub token">
       <button type="submit" id="start-btn">Start Discreto</button>
     </form>
-    <button type="button" id="member-start" class="primary big" hidden>Start Discreto</button>
+    <button type="button" id="member-start" class="primary big pk" hidden>Start Discreto</button>
   </section>
 
   <section id="blocked" hidden>
@@ -120,7 +120,7 @@
     </section>
     <section id="storage" hidden>
       <div id="storage-bio" class="unlock" hidden>
-        <button type="button" id="storage-passkey" class="primary big">Unlock with passkey</button>
+        <button type="button" id="storage-passkey" class="primary big pk">Unlock with passkey</button>
         <button type="button" id="storage-other" class="link">Enter the storage key instead</button>
       </div>
       <p id="storage-msg">Discreto's saved data is locked. Enter your storage key to unlock it.</p>
@@ -278,6 +278,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=78"></script>
+  <script type="module" src="app.js?v=79"></script>
 </body>
 </html>

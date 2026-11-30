@@ -593,8 +593,27 @@ ol.plan-list > .plan-item { margin-left: 0; }
 #gs-flows button.primary { align-self: flex-start; }
 #gs-flows button.link { align-self: flex-start; margin-top: 6px; }
 /* Sign-in: the logo and name, and the same shield as inside the app, in the top bar */
-#topbar { justify-content: flex-end; min-height: 44px; }
-#topbar button.rail-verify { margin: 0; border: 1px solid var(--line); border-radius: 50%; }
+/* Before sign-in the shield sits exactly where it does once signed in: in the rail's top
+   corner on a computer, in the slim top bar on a phone, and in the app's top bar. */
+#topbar { position: fixed; z-index: 20; margin: 0; padding: 0; min-height: 0;
+  top: calc(env(safe-area-inset-top) + 25px); left: calc(env(safe-area-inset-left) + 22px); }
+#topbar[hidden] { display: none; }
+#topbar button.rail-verify { margin: 0; }
+body:has(#topbar:not([hidden])) { padding-top: calc(env(safe-area-inset-top) + 64px); }
+@media (max-width: 640px) {
+  html:not(.in-ios-app) #topbar { top: calc(env(safe-area-inset-top) + 8px); left: calc(env(safe-area-inset-left) + 14px); }
+  html:not(.in-ios-app) #topbar button { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--raised) 72%, transparent); }
+  html:not(.in-ios-app) #topbar .rail-verify svg { width: 22px; height: 22px; }
+  html:not(.in-ios-app) #topbar .rail-dot { display: none; }
+  .in-ios-app #topbar { top: calc(env(safe-area-inset-top) + 2px); left: calc(env(safe-area-inset-left) + 6px); }
+}
+/* Passkey buttons: centered, with a key in front */
+button.pk { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+button.pk::before { content: ""; width: 20px; height: 20px; flex: none; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='7.5' cy='15.5' r='4.5'/%3E%3Cpath d='M10.7 12.3 21 2M16 7l3 3M18.5 4.5 21 7'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='7.5' cy='15.5' r='4.5'/%3E%3Cpath d='M10.7 12.3 21 2M16 7l3 3M18.5 4.5 21 7'/%3E%3C/svg%3E") center / contain no-repeat; }
+#start-form { justify-content: center; }
+.signin #start-form button.big { margin: 0 auto; }
 .signin { max-width: 26rem; margin: clamp(16px, 8vh, 80px) auto 0; text-align: center; }
 .signin .brand { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 24px; }
 .signin .brand img { width: 72px; height: 72px; border-radius: 18px; box-shadow: 0 6px 24px rgb(0 0 0 / .14); }

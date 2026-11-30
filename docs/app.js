@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.75";
+const PAGE_VERSION = "0.0.76";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -518,6 +518,8 @@ function showStopped() {
   paintStopped();
   $("gh-token").hidden = Boolean(ghSaved() || githubMem) || hasVault();
   if (hasVault()) $("start-btn").textContent = "Start with passkey";
+  $("start-btn").classList.toggle("pk", hasVault());
+  for (const c of ["primary", "big"]) $("start-btn").classList.toggle(c, hasVault());
   $("stopped").hidden = false;
 }
 
@@ -833,6 +835,7 @@ async function openKeys() {
       $("storage-msg").textContent = `The ${BIO} keys on this device were old ones for another address, so they're removed. Enter your storage key to unlock.`;
       $("storage-msg").hidden = false;
       $("start-btn").textContent = "Start Discreto";
+      for (const c of ["pk", "primary", "big"]) $("start-btn").classList.remove(c);
       $("gh-token").hidden = false;
       const why = `The keys on this device were old ones for another address, so they're removed. Sign in once here, then set up ${BIO} and it carries to your other devices.`;
       const p = $("login-manual").querySelector("p");
@@ -1789,7 +1792,7 @@ function syncApp() {
   if ($("app").hidden || !storageOpen) { tellApp({ event: "state", signedIn: false }); return; }
   const counts = {};
   for (const t of TABS) counts[t] = badgeOf($(`count-${t}`));
-  tellApp({ event: "state", signedIn: true, tab: tabFromHash(), counts });
+  tellApp({ event: "state", signedIn: true, tab: tabFromHash(), counts, tabs: TABS });
 }
 
 function clearError(name) {
