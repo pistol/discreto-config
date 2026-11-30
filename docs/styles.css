@@ -691,3 +691,8 @@ table.settings-table { margin-top: 8px; width: 100%; }
 table.settings-table td:first-child, table.settings-table th:first-child { text-align: left; }
 .phone-end { display: flex; gap: 8px; }
 :is(.rail, .phone-top) button.rail-gear.active { color: var(--fg); background: var(--surface); }
+
+/* Incognito chat: a dashed composer and a marker line at the top while it's on. */
+body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
+.chat-head.incog .chat-head-k { color: var(--fg); font-weight: 600; }
+.chat-head.incog .chat-head-t { white-space: normal; }

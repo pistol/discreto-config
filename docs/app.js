@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.83";
+const PAGE_VERSION = "0.0.84";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1866,6 +1866,11 @@ let chatList = [];
 // A turn sent but not yet answered, { turn, prompt }: after a reload (the iPhone app reloads
 // on unlock) or a cut-off request, the page follows it rather than losing the reply.
 let pendingTurn = null;
+// An incognito chat is saved nowhere: not by Discreto and not in this browser. Its turns live in
+// this variable only, go back to Discreto as history with each question, and are gone once the
+// page leaves the chat or reloads. Discreto can only read in it: no memory, no plan, no Gmail step.
+let incognito = false;
+let incogTurns = [];   // [{ role, content }]
 try {
   const kept = JSON.parse(sessionStorage.getItem(CHAT_KEY)) || {};
   chatId = typeof kept.chatId === "string" ? kept.chatId : null;
@@ -1873,7 +1878,7 @@ try {
   if (t && typeof t.turn === "string" && typeof t.prompt === "string") pendingTurn = { turn: t.turn, prompt: t.prompt };
 } catch {}
 const saveChat = () => {
-  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ chatId, turn: pendingTurn })); } catch {}
+  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(incognito ? {} : { chatId, turn: pendingTurn })); } catch {}
 };
 saveChat(); // drops the messages older versions kept here
 
@@ -2564,7 +2569,8 @@ async function sendChat(message) {
   const { model, effort } = currentPick();
   const gen = chatGen;
   const turn = newTurnId();
-  pendingTurn = { turn, prompt: message };
+  const incog = incognito;
+  pendingTurn = incog ? null : { turn, prompt: message };
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
@@ -2574,14 +2580,20 @@ async function sendChat(message) {
   const unfollow = followTurn(turn, steps);
   let resumed = false;
   try {
-    const out = await api("/api/chat", { method: "POST",
-      body: { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn } });
+    const body = incog
+      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn }
+      : { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn };
+    const out = await api("/api/chat", { method: "POST", body });
     unfollow();
     pendingMsg.remove();
     if (gen !== chatGen) { dropTurn(turn); return; } // switched to another conversation meanwhile
-    chatId = out.chat_id;
-    rememberPick(chatId); // a model picked before the first message belongs to this chat
-    chatTitle = out.title || chatTitle;
+    if (incog) {
+      incogTurns.push({ role: "user", content: message }, { role: "assistant", content: out.reply || "" });
+    } else {
+      chatId = out.chat_id;
+      rememberPick(chatId); // a model picked before the first message belongs to this chat
+      chatTitle = out.title || chatTitle;
+    }
     chatAbout = null;
     pendingTurn = null;
     saveChat();
@@ -2599,6 +2611,10 @@ async function sendChat(message) {
     if (gen !== chatGen) { dropTurn(turn); return; }
     // Cut off (no signal, the app switched away, a restart): Discreto may still be answering,
     // or have answered. Follow the turn and show the reply, rather than asking to run it twice.
+    if (err.cutOff && incog) {
+      addMessage("assistant", "The connection dropped before the reply came back. Incognito replies aren't saved anywhere, so ask again.", { cls: "error", prompt: message });
+      return;
+    }
     if (err.cutOff) { resumed = true; resumeTurn(chatId, turn, message); return; }
     if (err.chatId && !chatId) { chatId = err.chatId; rememberPick(chatId); showChatHead(); }
     pendingTurn = null;
@@ -2616,6 +2632,13 @@ async function sendChat(message) {
 function showChatHead() {
   const head = $("chat-head");
   head.replaceChildren();
+  head.classList.toggle("incog", incognito);
+  if (incognito) {
+    head.hidden = false;
+    head.append(el("span", "Incognito", "chat-head-k"),
+      el("span", "Not saved. Discreto only reads here: nothing is remembered or changed.", "chat-head-t"));
+    return;
+  }
   const about = chatAbout?.text || (chatId && chatTitle);
   head.hidden = !about;
   if (!about) return;
@@ -2635,7 +2658,14 @@ function clearChat() {
   syncEmpty();
 }
 
-function startChat(about = null) {
+function setIncognito(on) {
+  incognito = on;
+  incogTurns = [];
+  document.body.classList.toggle("incognito", on);
+}
+
+function startChat(about = null, { incog = false } = {}) {
+  setIncognito(incog && !about);
   chatId = null;
   pendingTurn = null; // a turn left behind in another conversation isn't this one's
   usePick({});
@@ -2646,7 +2676,8 @@ function startChat(about = null) {
   clearChat();
   greet();
   showChatHead();
-  $("chat-input").placeholder = about ? "Ask about this, or ask for a change" : "Ask anything privately...";
+  $("chat-input").placeholder = about ? "Ask about this, or ask for a change"
+    : incognito ? "Ask anything. This chat isn't saved." : "Ask anything privately...";
   loadDecisions();
   closeChatsMenu();
   showTab("chat");
@@ -2670,6 +2701,7 @@ async function openChat(id) {
     return false;
   }
   if (my !== openSeq) return false;
+  setIncognito(false);
   chatId = chat.id;
   usePick(pickFor(chat.id));
   chatAbout = null;
@@ -2777,10 +2809,17 @@ function placeChatsMenu() {
   menu.style.maxHeight = `${Math.max(160, Math.min(up ? above : below, vh * 0.7))}px`;
 }
 
+// An eye with a line through it.
+const INCOG_ICON = ["M3 3l18 18", "M10.6 10.6a2 2 0 0 0 2.8 2.8",
+  "M9.4 5.2A9.8 9.8 0 0 1 12 5c5 0 9 5 9 7a10.6 10.6 0 0 1-2.6 3.6",
+  "M6.4 6.4C4.3 7.8 3 10 3 12c0 2 4 7 9 7a9.6 9.6 0 0 0 4.2-1"];
+
 function renderChatsMenu() {
   const menu = $("chats-menu");
   menu.replaceChildren(el("div", "Your conversations", "m-head"));
   menu.append(menuRow([icon(["M12 5v14", "M5 12h14"]), el("span", "New chat", "m-text")], { onPick: () => startChat() }));
+  menu.append(menuRow([icon(INCOG_ICON), el("span", "New incognito chat", "m-text")],
+    { selected: incognito, onPick: () => startChat(null, { incog: true }) }));
   if ($("messages").querySelector(".msg")) {
     menu.append(menuRow([icon(COPY_ICON), el("span", "Copy this conversation", "m-text")],
       { onPick: () => { closeChatsMenu(); copyChat(); } }));
