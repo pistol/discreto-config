@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.89";
+const PAGE_VERSION = "0.0.90";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1854,6 +1854,7 @@ function showTab(name) {
   if (changed) { if (name === "chat") scrollToEnd(); else window.scrollTo(0, 0); }
   clearError(name);
   if (loaders[name]) loaders[name]().then(() => markSeen(name)).catch((err) => showError(name, err));
+  rainKick();
   syncApp();
 }
 
@@ -2525,6 +2526,7 @@ function syncEmpty() {
 function setThinking(on) {
   $("thinking").hidden = true;
   $("chat-send").disabled = on;
+  rainAnimate(on);
 }
 
 // Speed measured on this Discreto: output tokens per second of each model's calls, from
@@ -2759,76 +2761,155 @@ function setIncognito(on) {
   if (on) startRain(); else stopRain();
 }
 
-// Incognito background: dim columns of glyphs drifting down behind the chat. Slow (about
-// 12 frames a second), dimmer behind the text column, paused while the tab is hidden or another
-// tab is open, and one still frame when the system asks for reduced motion.
+// Incognito background: dim columns of glyphs drifting down behind the chat. It moves only
+// while a reply is being worked on and holds a still frame otherwise. Built to cost little:
+// - one canvas at CSS pixel size (no retina multiplier), opaque, so the browser skips blending
+//   it with the page;
+// - glyphs drawn once into a small atlas and copied with drawImage, never fillText per frame;
+// - dimmer behind the text column through each column's alpha, not a CSS mask over the canvas
+//   (a mask makes the browser recomposite the whole screen every frame);
+// - paced by a timer at RAIN_FPS, so the page doesn't wake at the display's 60 to 120 Hz just to
+//   skip frames, and no timer at all while still, hidden, or on another tab;
+// - one still frame when the system asks for reduced motion.
 const RAIN_GLYPHS = "0123456789ABCDEFHKLMNPRSTXZ#*+<>=:/\\|{}[]%&$@?!~^";
-const RAIN_FPS = 12;
+const RAIN_FPS = 20;
+const RAIN_FADE = 0.09;                 // share of brightness lost at each fade step
+const RAIN_ROWS_PER_S = [3, 8.4];       // each column's fall speed, slowest to fastest
 let rain = null;
+let rainWanted = false;                 // a reply is being worked on
 
-function rainGlyph() { return RAIN_GLYPHS[Math.floor(Math.random() * RAIN_GLYPHS.length)]; }
+const rainRand = (n) => Math.floor(Math.random() * n);
+const rainSpeed = () => RAIN_ROWS_PER_S[0] + Math.random() * (RAIN_ROWS_PER_S[1] - RAIN_ROWS_PER_S[0]);
+
+// Column brightness: full at the edges, 40% across the middle, where the chat text sits.
+function rainColumnAlpha(x, w) {
+  const f = x / w, lo = 0.4, edge = 0.22;
+  if (f < edge) return 1 - (1 - lo) * (f / edge);
+  if (f > 1 - edge) return lo + (1 - lo) * ((f - (1 - edge)) / edge);
+  return lo;
+}
+
+// Row 0: trail glyphs, row 1: head glyphs, row 2: faint glyphs for the still frame.
+function rainAtlas(font, step) {
+  const a = document.createElement("canvas");
+  a.width = RAIN_GLYPHS.length * step;
+  a.height = step * 3;
+  const g = a.getContext("2d");
+  g.font = `${font}px ui-monospace, "SF Mono", Menlo, monospace`;
+  g.textBaseline = "top";
+  const tints = ["hsla(130 90% 50% / 0.30)", "hsla(120 100% 80% / 0.45)", "hsla(130 90% 55% / 0.12)"];
+  tints.forEach((tint, row) => {
+    g.fillStyle = tint;
+    for (let i = 0; i < RAIN_GLYPHS.length; i++) g.fillText(RAIN_GLYPHS[i], i * step, row * step);
+  });
+  return a;
+}
+
+function rainCell(row, x, y) {
+  const s = rain.step;
+  rain.ctx.drawImage(rain.atlas, rainRand(RAIN_GLYPHS.length) * s, row * s, s, s, x, y, s, s);
+}
 
 function rainSize() {
   if (!rain) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = window.innerWidth, h = window.innerHeight;
-  rain.canvas.width = Math.round(w * dpr);
-  rain.canvas.height = Math.round(h * dpr);
-  rain.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  rain.font = w < 600 ? 13 : 15;
-  rain.step = rain.font + 3;
+  if (w === rain.w && h === rain.h) return;
+  rain.w = w; rain.h = h;
+  rain.canvas.width = w;
+  rain.canvas.height = h;
+  const font = w < 600 ? 13 : 15;
+  rain.step = font + 3;
+  rain.atlas = rainAtlas(font, rain.step);
   rain.rows = Math.ceil(h / rain.step);
   const cols = Math.ceil(w / rain.step);
-  rain.drops = Array.from({ length: cols }, () => ({
-    y: -Math.random() * rain.rows, speed: 0.25 + Math.random() * 0.45,
+  rain.drops = Array.from({ length: cols }, (_, c) => ({
+    y: -Math.random() * rain.rows, speed: rainSpeed(), alpha: rainColumnAlpha(c * rain.step, w),
   }));
-  rain.ctx.fillStyle = "#000";
-  rain.ctx.fillRect(0, 0, w, h);
-  rain.ctx.font = `${rain.font}px ui-monospace, "SF Mono", Menlo, monospace`;
-  rain.ctx.textBaseline = "top";
-  if (rain.still) rainStill();
+  rainStill();
 }
 
 function rainStill() {
-  // Reduced motion: scattered glyphs, fixed, no animation.
+  // Scattered faint glyphs: the frame shown before the first reply and under reduced motion.
   const { ctx, step } = rain;
-  for (let c = 0; c < rain.drops.length; c++) {
-    for (let r = 0; r < rain.rows; r++) {
-      if (Math.random() < 0.35) {
-        ctx.fillStyle = `hsla(130 90% 55% / ${(0.05 + Math.random() * 0.12).toFixed(2)})`;
-        ctx.fillText(rainGlyph(), c * step, r * step);
-      }
-    }
-  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, rain.w, rain.h);
+  rain.drops.forEach((d, c) => {
+    ctx.globalAlpha = d.alpha * (0.4 + Math.random() * 0.6);
+    for (let r = 0; r < rain.rows; r++) if (Math.random() < 0.35) rainCell(2, c * step, r * step);
+  });
+  ctx.globalAlpha = 1;
 }
 
-function rainFrame(t) {
-  if (!rain || rain.still) return;
-  rain.raf = requestAnimationFrame(rainFrame);
-  if (document.hidden || $("tab-chat").hidden || t - rain.last < 1000 / RAIN_FPS) return;
-  rain.last = t;
-  const { ctx, step } = rain;
-  const w = window.innerWidth, h = window.innerHeight;
-  ctx.fillStyle = "rgba(0, 0, 0, 0.09)"; // older glyphs fade into trails
-  ctx.fillRect(0, 0, w, h);
-  rain.drops.forEach((d, c) => {
+function rainFrame(dt) {
+  const { ctx, step, w, h } = rain;
+  ctx.globalAlpha = 1;
+  // Trails fade in fixed steps of RAIN_FADE, 12 a second: smaller steps per frame round to
+  // nothing on an 8-bit canvas and leave dim glyphs behind for good.
+  rain.fadeDue += dt * 12;
+  if (rain.fadeDue >= 1) {
+    rain.fadeDue = Math.min(rain.fadeDue - 1, 1);
+    ctx.fillStyle = `rgba(0, 0, 0, ${RAIN_FADE})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+  for (let c = 0; c < rain.drops.length; c++) {
+    const d = rain.drops[c];
     const prev = Math.floor(d.y);
-    d.y += d.speed;
+    d.y += d.speed * dt;
     const row = Math.floor(d.y);
     if (row !== prev && row >= 0) {
       const x = c * step;
       // The old head turns trail green, and the new head is a little brighter.
       if (prev >= 0) {
+        ctx.globalAlpha = 1;
         ctx.fillStyle = "#000";
         ctx.fillRect(x, prev * step, step, step);
-        ctx.fillStyle = "hsla(130 90% 50% / 0.30)";
-        ctx.fillText(rainGlyph(), x, prev * step);
+        ctx.globalAlpha = d.alpha;
+        rainCell(0, x, prev * step);
       }
-      ctx.fillStyle = "hsla(120 100% 80% / 0.45)";
-      ctx.fillText(rainGlyph(), x, row * step);
+      ctx.globalAlpha = d.alpha; // also for a head entering at the top, with no old head to clear
+      rainCell(1, x, row * step);
     }
-    if (d.y * step > h && Math.random() < 0.03) { d.y = -Math.random() * 8; d.speed = 0.25 + Math.random() * 0.45; }
+    if (d.y * step > h && Math.random() < 0.03 * dt * 12) { d.y = -Math.random() * 8; d.speed = rainSpeed(); }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function rainShouldRun() {
+  return !!rain && !rain.still && rainWanted && !document.hidden && !$("tab-chat").hidden;
+}
+
+function rainTick() {
+  rain.timer = 0;
+  if (!rainShouldRun()) { rain.last = 0; return; }
+  rain.raf = requestAnimationFrame((t) => {
+    rain.raf = 0;
+    if (!rainShouldRun()) { rain.last = 0; return; }
+    const dt = rain.last ? Math.min(0.25, (t - rain.last) / 1000) : 1 / RAIN_FPS;
+    rain.last = t;
+    rainFrame(dt);
+    rain.timer = setTimeout(rainTick, 1000 / RAIN_FPS);
   });
+}
+
+// Starts or stops the motion to match the reply state, the tab and the page's visibility.
+function rainKick() {
+  if (!rain) return;
+  if (rainShouldRun()) { if (!rain.timer && !rain.raf) rainTick(); }
+  else {
+    clearTimeout(rain.timer); cancelAnimationFrame(rain.raf);
+    rain.timer = rain.raf = 0; rain.last = 0;
+  }
+}
+
+function rainAnimate(on) {
+  rainWanted = on;
+  rainKick();
+}
+
+function rainResize() {
+  if (!rain || rain.resizing) return;
+  rain.resizing = requestAnimationFrame(() => { if (rain) { rain.resizing = 0; rainSize(); } });
 }
 
 function startRain() {
@@ -2838,17 +2919,22 @@ function startRain() {
   canvas.setAttribute("aria-hidden", "true");
   document.body.prepend(canvas);
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || false;
-  rain = { canvas, ctx: canvas.getContext("2d"), still, last: 0, raf: 0 };
-  if (!rain.ctx) { canvas.remove(); rain = null; return; }
+  const ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
+  if (!ctx) { canvas.remove(); return; }
+  rain = { canvas, ctx, still, last: 0, raf: 0, timer: 0, resizing: 0, w: 0, h: 0, fadeDue: 0 };
   rainSize();
-  window.addEventListener("resize", rainSize);
-  if (!still) rain.raf = requestAnimationFrame(rainFrame);
+  window.addEventListener("resize", rainResize);
+  document.addEventListener("visibilitychange", rainKick);
+  rainKick();
 }
 
 function stopRain() {
   if (!rain) return;
+  clearTimeout(rain.timer);
   cancelAnimationFrame(rain.raf);
-  window.removeEventListener("resize", rainSize);
+  cancelAnimationFrame(rain.resizing);
+  window.removeEventListener("resize", rainResize);
+  document.removeEventListener("visibilitychange", rainKick);
   rain.canvas.remove();
   rain = null;
 }

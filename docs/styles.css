@@ -705,9 +705,9 @@ html.incognito {
   --ok: #4ac26b; --bad: #f47067; --badge-bg: hsl(140 30% 16%); --badge-fg: hsl(130 60% 78%);
   --grid: transparent; --grid-spot: transparent;
 }
+/* The canvas dims its own middle columns (no mask), and sits on its own layer behind the page. */
 #incog-rain { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; display: none;
-  -webkit-mask-image: linear-gradient(90deg, #000 0, rgb(0 0 0 / .4) 22%, rgb(0 0 0 / .4) 78%, #000 100%);
-  mask-image: linear-gradient(90deg, #000 0, rgb(0 0 0 / .4) 22%, rgb(0 0 0 / .4) 78%, #000 100%); }
+  transform: translateZ(0); }
 body.incognito:has(#tab-chat:not([hidden])) #incog-rain { display: block; }
 html.incognito .msg.user .bubble, html.incognito .composer { background: rgb(0 0 0 / .72); }
 /* Incognito chat: a dashed composer and a marker line at the top while it's on. */
