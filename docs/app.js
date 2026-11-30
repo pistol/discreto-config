@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.79";
+const PAGE_VERSION = "0.0.80";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -4304,6 +4304,50 @@ function settleScroll() {
 window.visualViewport?.addEventListener("resize", () => setTimeout(settleScroll, 50));
 window.addEventListener("resize", () => setTimeout(settleScroll, 50));
 window.addEventListener("scrollend", settleScroll);
+
+// Pull to refresh in Safari's view inside the iPhone app, which has none of its own. The
+// app opens the page with ?shell=safari; Safari itself has pull to refresh, so only then.
+if (new URLSearchParams(location.search).get("shell") === "safari") {
+  const NEED = 80;
+  const pull = el("div", null, "pull-refresh");
+  const ico = el("span", "\u21bb", "pull-ico");
+  pull.setAttribute("aria-hidden", "true");
+  pull.append(ico);
+  document.body.append(pull);
+  let y0 = null, dy = 0;
+  const draw = () => {
+    pull.style.transform = `translateY(${Math.min(dy, NEED * 1.5) * 0.6 - 44}px)`;
+    ico.style.transform = `rotate(${dy * 3}deg)`;
+    pull.classList.toggle("show", dy > 8);
+    pull.classList.toggle("ready", dy >= NEED);
+  };
+  document.addEventListener("touchstart", (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    // A pull that starts in a box scrolled down inside the page scrolls that box back up.
+    let inner = false;
+    for (let n = t; n && n !== document.body; n = n.parentElement) if (n.scrollTop > 0) { inner = true; break; }
+    const free = !inner && !t?.closest("textarea, input, select, dialog, .model-menu, .suggestions");
+    y0 = window.scrollY <= 0 && e.touches.length === 1 && free ? e.touches[0].clientY : null;
+    dy = 0;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (y0 === null) return;
+    dy = window.scrollY > 0 ? 0 : Math.max(0, e.touches[0].clientY - y0);
+    draw();
+  }, { passive: true });
+  const end = () => {
+    if (y0 !== null && dy >= NEED) {
+      pull.classList.add("busy");
+      location.reload();
+    } else {
+      dy = 0;
+      draw();
+    }
+    y0 = null;
+  };
+  document.addEventListener("touchend", end, { passive: true });
+  document.addEventListener("touchcancel", () => { y0 = null; dy = 0; draw(); }, { passive: true });
+}
 
 // The iPhone app's tab bar, Home Screen actions and Siri call in here.
 if (inApp) {
