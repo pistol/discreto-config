@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.82";
+const PAGE_VERSION = "0.0.83";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2388,14 +2388,17 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   const statusRow = el("div", null, "step-joblive");
   statusRow.hidden = true;
   body.append(statusRow);
-  const add = (list) => { for (; shown < list.length; shown++) body.insertBefore(stepRow(list[shown]), statusRow); };
+  // The live line may already be gone (a finished block): then the rows just go at the end.
+  const add = (list) => {
+    for (; shown < list.length; shown++) body.insertBefore(stepRow(list[shown]), statusRow.parentNode === body ? statusRow : null);
+  };
   const status = (text) => {
     statusRow.textContent = text || "";
     statusRow.hidden = !text || !node.classList.contains("live");
   };
   const finish = (list, took) => {
-    statusRow.remove();
     add(list);
+    statusRow.remove();
     const n = list.length;
     label.textContent = `Worked for ${secs(took || Date.now() - t0)} · ${n} step${n === 1 ? "" : "s"}`;
     const done = el("div", null, "step step-done ok");
