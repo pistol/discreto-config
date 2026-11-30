@@ -255,6 +255,8 @@ details.thought[open] summary::before { transform: rotate(90deg); }
 .ctx-tip { display: none; position: absolute; bottom: calc(100% + 8px); right: -40px; white-space: nowrap; font-size: 13px; color: var(--fg); background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; z-index: 30; }
 .ctx-meter:hover .ctx-tip, .ctx-meter:focus-visible .ctx-tip, .ctx-meter.show .ctx-tip { display: block; }
 
+.step-joblive { color: var(--fg2); font-size: 13px; padding: 4px 0 2px 18px; font-variant-numeric: tabular-nums; }
+.step-joblive::before { content: ""; display: inline-block; width: 10px; height: 10px; margin: 0 8px 0 -18px; border: 2px solid var(--line); border-top-color: var(--fg2); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
 .thinking { color: var(--muted); font-size: 14px; width: 100%; max-width: 48rem; margin: 8px auto; }
 .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--fg); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }

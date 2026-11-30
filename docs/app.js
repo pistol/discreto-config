@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.81";
+const PAGE_VERSION = "0.0.82";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2346,6 +2346,7 @@ function toolLine(e) {
   if (e.status === "pending") return [`${todo}: waiting for your approval`, "wait"];
   if (e.status === "denied") return [`${todo}: not allowed`, "bad"];
   if (e.status === "error") return [`${todo}: failed`, "bad"];
+  if (e.status === "running") return [`${todo}: running`, "wait"];
   return [done, "ok"];
 }
 
@@ -2383,8 +2384,17 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   let shown = 0;
   const t0 = Date.now();
   head.addEventListener("click", () => node.classList.toggle("open"));
-  const add = (list) => { for (; shown < list.length; shown++) body.append(stepRow(list[shown])); };
+  // A live line on a job the turn waits on (a whole-mailbox scan), kept below the steps.
+  const statusRow = el("div", null, "step-joblive");
+  statusRow.hidden = true;
+  body.append(statusRow);
+  const add = (list) => { for (; shown < list.length; shown++) body.insertBefore(stepRow(list[shown]), statusRow); };
+  const status = (text) => {
+    statusRow.textContent = text || "";
+    statusRow.hidden = !text || !node.classList.contains("live");
+  };
   const finish = (list, took) => {
+    statusRow.remove();
     add(list);
     const n = list.length;
     label.textContent = `Worked for ${secs(took || Date.now() - t0)} · ${n} step${n === 1 ? "" : "s"}`;
@@ -2406,7 +2416,7 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   } else finish(trace, ms);
   // Ends the live timer when the block goes away without finishing (a cut-off turn).
   const stop = () => node.classList.remove("live");
-  return { node, add, finish, stop };
+  return { node, add, finish, stop, status };
 }
 
 // The context meter beside Send: how much of the model's context window the last reply used.
@@ -2524,8 +2534,9 @@ function followTurn(turn, steps) {
       if (stop || gen !== chatGen) break;
       if (!pageVisible()) continue;
       try {
-        const { list } = await liveSteps(turn, have);
+        const { list, live } = await liveSteps(turn, have);
         if (stop) break;
+        steps.status(live.status);
         if (list.length > have.length) {
           have = list;
           const follow = nearEnd();
@@ -2705,6 +2716,7 @@ function resumeTurn(id, turn, prompt = "") {
         live = r.live;
         misses = 0;
         if (r.list.length > have.length) { have = r.list; steps.add(have); }
+        steps.status(live.status);
       } catch (err) {
         // Stopped for good (the stopped page), or a real error: stop following.
         if (!err.cutOff || ++misses > 120 || $("app").hidden) break;
