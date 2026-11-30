@@ -226,7 +226,7 @@ details.thought[open] summary::before { transform: rotate(90deg); }
 .steps { margin: 0 0 12px; font-size: 14px; color: var(--fg2); }
 .steps-head { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 2px 0; background: none; color: var(--fg2); font-size: 14px; cursor: pointer; }
 .steps-chev { display: inline-block; transition: transform .15s; font-size: 16px; line-height: 1; }
-.steps.open .steps-chev { transform: rotate(90deg); }
+.steps.open > .steps-head .steps-chev { transform: rotate(90deg); }
 .steps.live .steps-head > span:first-child { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .55; } }
 .steps-body { display: none; margin: 8px 0 0 7px; padding-left: 14px; border-left: 2px solid var(--line); }
@@ -234,10 +234,13 @@ details.thought[open] summary::before { transform: rotate(90deg); }
 .step { margin: 10px 0; }
 .step-k { color: var(--fg2); }
 .step-thought .step-k { font-size: 13px; color: var(--muted); }
-.step-text { white-space: pre-wrap; color: var(--muted); font-size: 13.5px; line-height: 1.55; margin-top: 3px; }
-.step-text.clamped { max-height: 7.8em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
-.steps.live .step-thought:last-child .step-text.clamped { max-height: none; -webkit-mask-image: none; mask-image: none; }
-button.link.step-more { padding: 2px 0; font-size: 13px; color: var(--link); text-decoration: none; }
+.step-toggle { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 2px 0; background: none; cursor: pointer; }
+.step-thought.open .steps-chev { transform: rotate(90deg); }
+.step-text { display: none; white-space: pre-wrap; color: var(--muted); font-size: 13.5px; line-height: 1.55; margin-top: 3px; }
+.step-thought.open .step-text { display: block; }
+.step-thought .step-mark { color: var(--muted); }
+.step-thought .step-text { margin-left: 18px; }
+.steps.live .step-thought:last-child:not(.open) .step-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .step-mark { display: inline-block; width: 18px; font-weight: 700; }
 .step.ok .step-mark { color: var(--ok); }
 .step.bad .step-mark { color: var(--bad); }
@@ -561,9 +564,9 @@ ol.plan-list > .plan-item { margin-left: 0; }
 .msg-acts { gap: 8px; }
 @media (pointer: coarse) {
   .icon-btn.msg-act { width: 44px; height: 44px; }
-  button.link, .plan-acts button.link, .step-more, .steps-head, .dec-ask, .model-trigger, .chip-btn,
+  button.link, .plan-acts button.link, .step-toggle, .steps-head, .dec-ask, .model-trigger, .chip-btn,
   details > summary { min-height: 44px; }
-  button.link, .plan-acts button.link, .step-more, .dec-ask, .chip-btn { display: inline-flex; align-items: center; }
+  button.link, .plan-acts button.link, .dec-ask, .chip-btn { display: inline-flex; align-items: center; }
   .phone-top button { width: 44px; height: 44px; }
 }
 

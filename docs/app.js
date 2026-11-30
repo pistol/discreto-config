@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.77";
+const PAGE_VERSION = "0.0.78";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2316,16 +2316,14 @@ const secs = (ms) => `${Math.max(1, Math.round(ms / 1000))}s`;
 function stepRow(e) {
   const row = el("div", null, `step step-${e.kind}`);
   if (e.kind === "thought") {
-    row.append(el("div", e.ms ? `Thought for ${secs(e.ms)}` : "Thought", "step-k"));
-    const text = el("div", e.text, "step-text");
-    row.append(text);
-    if (e.text.length > 360 || e.text.split("\n").length > 5) {
-      text.classList.add("clamped");
-      row.append(button("Show more", (ev) => {
-        const open = text.classList.toggle("clamped");
-        ev.target.textContent = open ? "Show more" : "Show less";
-      }, "link step-more"));
-    }
+    // One line, like the tool steps. The thinking itself opens on a tap; while Discreto is
+    // still working, the newest thought shows a two-line snippet so you can see where it's at.
+    const head = button(e.ms ? `Thought for ${secs(e.ms)}` : "Thought", () => {
+      head.setAttribute("aria-expanded", String(row.classList.toggle("open")));
+    }, "step-k step-toggle");
+    head.setAttribute("aria-expanded", "false");
+    head.append(el("span", "›", "steps-chev"));
+    row.append(el("span", "·", "step-mark"), head, el("div", e.text, "step-text"));
   } else {
     const [line, tone] = toolLine(e);
     row.classList.add(tone);
