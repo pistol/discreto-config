@@ -566,3 +566,33 @@ ol.plan-list > .plan-item { margin-left: 0; }
   button.link, .plan-acts button.link, .step-more, .dec-ask, .chip-btn { display: inline-flex; align-items: center; }
   .phone-top button { width: 44px; height: 44px; }
 }
+
+/* Sharing: the invite page, Get started, and Share Discreto in Memory. */
+.invite { max-width: 34rem; margin: clamp(16px, 6vh, 64px) auto 0; }
+.invite h1 { font-size: clamp(26px, 4vw, 34px); font-weight: 500; letter-spacing: -0.02em; margin: 0 0 10px; }
+.invite p { color: var(--fg2); }
+.invite-steps { padding-left: 22px; color: var(--fg2); margin: 14px 0 20px; }
+.invite-steps li { border: 0; padding: 4px 0; }
+.invite form { flex-direction: column; align-items: stretch; gap: 10px; }
+.invite input[type=text] { width: 100%; }
+.getstarted { width: 100%; max-width: 34rem; margin: 18px auto 0; padding: 18px; border: 1px solid var(--line);
+  border-radius: 16px; background: var(--raised); text-align: left; }
+.getstarted h2 { font-size: 19px; font-weight: 600; margin: 0 0 4px; }
+.getstarted > .meta, #gs-gmail .meta { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
+#gs-gmail { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+#gs-gmail button.big { min-width: 0; }
+.gs-list { margin: 0 0 12px; }
+.gs-list li { border: 0; padding: 0; margin: 0 0 8px; }
+.gs-flow { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left;
+  padding: 10px 12px; border-radius: 12px; background: var(--canvas); }
+.gs-flow:hover { background: var(--surface); }
+.gs-flow .meta { color: var(--muted); font-size: 13px; }
+.gs-list li.done .gs-flow strong::after { content: " \2713"; color: var(--ok); }
+#gs-flows { display: flex; flex-direction: column; align-items: stretch; }
+#gs-flows .gs-list { order: 0; }
+#gs-flows button.primary { align-self: flex-start; }
+#gs-flows button.link { align-self: flex-start; margin-top: 6px; }
+.people-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.people-list li .link { margin-left: auto; }
+#people-url { -webkit-user-select: all; user-select: all; word-break: break-all; }
+#people-form input { flex: 1; min-width: 0; }

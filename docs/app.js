@@ -13,9 +13,10 @@ import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeys
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
+import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.73";
+const PAGE_VERSION = "0.0.74";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -52,6 +53,14 @@ const ghSaved = () => sessionStorage.getItem(GITHUB_KEY);
 try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
 let token = localStorage.getItem(TOKEN_KEY);
 const enc = new TextEncoder();
+// Sharing: an invite link (#invite=CODE) and the way back from Google (#gmail=connected).
+// Read once, then taken out of the address so the code doesn't stay in history.
+const INVITE = inviteFromHash(location.hash);
+const GMAIL_BACK = /(?:^#|&)gmail=connected(?:&|$)/.test(location.hash);
+if (INVITE || GMAIL_BACK) history.replaceState(null, "", location.pathname + location.search);
+// Someone invited signs in with a passkey of their own: its token and data key, in memory.
+let memberKeys = null;
+let me = null; // /api/me: who is signed in, and whether their Gmail is connected
 
 // A failed Face ID or Touch ID prompt in plain words; the browser's own text for a cancel is long.
 const bioWhy = (err) => (err && err.name === "NotAllowedError" ? "it was cancelled or timed out" : (err && err.message) || String(err));
@@ -328,6 +337,8 @@ function signOut() {
   clearInterval(badgeTimer);
   badgeTimer = null;
   token = null;
+  memberKeys = null;
+  me = null;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(STORAGE_KEY);
   sessionStorage.removeItem(GITHUB_KEY);
@@ -353,6 +364,9 @@ async function start() {
   endSession();
   storageOpen = false;
   try {
+    // An invited person's own data opens with the key their passkey gives; this also
+    // opens the session.
+    if (memberKeys) await api("/api/me/unlock", { method: "POST", body: { key: memberKeys.dataKey } });
     // Opens the session first, then checks it works.
     await api("/api/cards");
     if (!tele.loaded) { tele.loaded = true; teleLoad(performance.now()); }
@@ -370,11 +384,11 @@ async function start() {
   // Unlock first: until then the enclave answers from an empty in-memory
   // database, so a tab loaded earlier shows nothing.
   await checkStorage();
+  await loadMe();
   showTab(tabFromHash());
   syncApp();
-  offerPasskey();
-  offerGithub();
-  saveVault();
+  if (memberKeys) keepMemberKeys();
+  else { offerPasskey(); offerGithub(); saveVault(); }
   loadHeader();
   loadModels();
   // Started again after a sign-out, which stopped the badge timer.
@@ -849,6 +863,337 @@ async function bioSignIn(auto) {
 $("login-passkey").addEventListener("click", () => bioSignIn(false));
 $("login-other").addEventListener("click", () => showLoginManual());
 
+// Sharing: someone invited signs in with a passkey of their own (see member.js)
+
+const SHARED_NOTE = "Ask the person who shared Discreto with you to open it, then try again. This page comes back by itself once it's up.";
+
+async function health() {
+  try {
+    const r = await fetch(`${ENCLAVE_URL}/healthz`, { cache: "no-store" });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+
+// Stopped, on an invited person's device: there's nothing for them to start it with.
+function showMemberStopped() {
+  const badge = $("verify");
+  badge.textContent = "Stopped";
+  badge.className = "badge pending";
+  $("start-form").hidden = true;
+  $("stopped-msg").textContent = isMemberDevice()
+    ? "Discreto is stopped to save cost. Starting it takes about a minute."
+    : `Discreto is stopped right now. ${SHARED_NOTE}`;
+  $("member-start").hidden = !isMemberDevice();
+  $("stopped").hidden = false;
+  clearInterval(stoppedPoll);
+  stoppedPoll = setInterval(async () => { if (await isUp()) location.reload(); }, 20000);
+}
+
+// An encrypted call before any sign-in, for the invite and an unlock after a restart.
+async function enclavePost(path, body) {
+  const res = await client.fetch(`${ENCLAVE_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: enc.encode(JSON.stringify(body)),
+  });
+  let detail = "";
+  if (!res.ok) { try { detail = (await res.json()).detail || ""; } catch {} }
+  return { ok: res.ok, status: res.status, detail };
+}
+
+function showInvite() {
+  $("login").hidden = true;
+  $("invite").hidden = false;
+  if (isMemberDevice()) {
+    $("invite-name").hidden = true;
+    $("invite-go").textContent = "Join with my passkey";
+  }
+  if (!window.PublicKeyCredential) {
+    $("invite-msg").textContent = "This browser can't make passkeys. Open the link in Safari on your iPhone or Mac, or in a recent Chrome.";
+    $("invite-go").disabled = true;
+  }
+}
+
+$("invite-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("invite-msg");
+  const go = $("invite-go");
+  if (go.disabled) return;
+  go.disabled = true;
+  // A passkey made here already (the link opened again) is used, not a second one.
+  const reuse = isMemberDevice();
+  msg.textContent = reuse ? `Follow the ${BIO} prompt to use your passkey...` : `Follow the ${BIO} prompt to make your passkey...`;
+  let keys;
+  try { keys = reuse ? await memberSignIn() : await createMemberPasskey($("invite-name").value); }
+  catch (err) { msg.textContent = `${reuse ? "Your passkey didn't open" : "No passkey was made"}: ${bioWhy(err)}`; go.disabled = false; return; }
+  msg.textContent = "Joining...";
+  const h = await health();
+  if (h && (h.storage === "locked" || h.storage === "frozen")) {
+    msg.textContent = "Discreto's data is locked right now, so the invite can't be used yet. Ask the person who shared it with you to open Discreto, then open this link again. Your passkey is ready.";
+    markMember(keys);
+    go.disabled = false;
+    return;
+  }
+  const r = await enclavePost("/api/invites/accept", { code: INVITE, token: keys.token, key: keys.dataKey });
+  // Joined already with this passkey: just sign in.
+  const joined = !r.ok && /already belongs/.test(r.detail);
+  if (!r.ok && !joined) {
+    msg.textContent = r.status === 404
+      ? "This invite has expired, was already used, or was cancelled. Ask for a new link."
+      : `Couldn't join: ${r.detail || `error ${r.status}`}`;
+    go.disabled = false;
+    return;
+  }
+  markMember(keys);
+  memberKeys = keys;
+  token = keys.token;
+  $("invite").hidden = true;
+  await start();
+});
+
+function showMemberLogin(auto) {
+  $("login").hidden = false;
+  $("login-passkey-box").hidden = true;
+  $("login-manual").hidden = true;
+  $("member-login").hidden = false;
+  $("member-msg").hidden = true;
+  if (auto) memberFlow(true);
+}
+
+function memberSays(text) { $("member-msg").textContent = text; $("member-msg").hidden = false; }
+
+let memberBusy = false;
+async function memberFlow(auto, given = null) {
+  if (memberBusy) return;
+  memberBusy = true;
+  let keys = given;
+  try { keys ||= await memberSignIn(); }
+  catch (err) {
+    // Asked on load, a browser may want a tap first: then just the button stays.
+    if (!auto) memberSays(`Your passkey didn't open: ${bioWhy(err)}`);
+    return;
+  } finally { memberBusy = false; }
+  // After a restart the volume is locked: this device may keep the key that opens it.
+  const h = await health();
+  if (h && h.storage === "locked") {
+    const kept = await openMember(keys);
+    if (!kept.storageKey) { memberSays(`Discreto restarted and its data is locked. ${SHARED_NOTE}`); return; }
+    memberSays("Unlocking Discreto...");
+    const r = await enclavePost("/api/storage/unlock-key", { key: kept.storageKey });
+    if (!r.ok) { memberSays(`Couldn't unlock Discreto: ${r.detail || `error ${r.status}`}. ${SHARED_NOTE}`); return; }
+  } else if (h && h.storage === "frozen") {
+    memberSays("Discreto is updating. Try again in a minute."); return;
+  }
+  markMember(keys);
+  memberKeys = keys;
+  token = keys.token;
+  $("member-login").hidden = true;
+  await start();
+}
+
+$("member-passkey").addEventListener("click", () => memberFlow(false));
+
+// Start, from an invited person's device: their passkey opens the start key kept here,
+// then the same keys sign in and unlock once Discreto is up.
+$("member-start").addEventListener("click", async () => {
+  const b = $("member-start");
+  const msg = $("stopped-msg");
+  if (b.disabled) return;
+  b.disabled = true;
+  let keys;
+  try { keys = await memberSignIn(); }
+  catch (err) { msg.textContent = `Your passkey didn't open: ${bioWhy(err)}`; b.disabled = false; return; }
+  const kept = await openMember(keys);
+  try {
+    if (!(await isUp(2000))) await wakeDiscreto(kept.wake);
+  } catch (err) {
+    msg.textContent = `Couldn't start Discreto: ${err.message}. ${SHARED_NOTE}`;
+    b.disabled = false;
+    return;
+  }
+  clearInterval(stoppedPoll);
+  const t0 = Date.now();
+  while (Date.now() - t0 < 240000) {
+    msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.`;
+    await sleep(3000);
+    if (await isUp()) {
+      $("stopped").hidden = true;
+      if (!(await verify())) return;
+      showMemberLogin(false);
+      await memberFlow(false, keys);
+      return;
+    }
+  }
+  msg.textContent = `Discreto isn't up after 4 minutes. ${SHARED_NOTE}`;
+  b.disabled = false;
+});
+$("login-member").addEventListener("click", () => showMemberLogin(false));
+$("member-owner").addEventListener("click", () => { $("member-login").hidden = true; showLogin(false); });
+
+// What restarts need, sealed with their passkey on this device: fetched again on each
+// sign-in, so a changed key reaches them.
+async function keepMemberKeys() {
+  try {
+    const v = await api("/api/me/vault", { quiet: true });
+    const kept = await openMember(memberKeys);
+    if (kept.storageKey !== v.storageKey || JSON.stringify(kept.wake) !== JSON.stringify(v.wake)) {
+      await sealMember(memberKeys, { storageKey: v.storageKey || kept.storageKey, wake: v.wake });
+    }
+  } catch (err) { console.warn(`The keys for after a restart weren't kept: ${err.message}`); }
+}
+
+let gmailToasted = false;
+async function loadMe() {
+  try { me = await api("/api/me", { quiet: true }); } catch { me = null; }
+  const member = Boolean(me && me.role === "member");
+  // What only the owner runs: pausing agents, setting up storage, sharing, old-volume imports.
+  $("pause").hidden = member;
+  $("import-box").hidden = member;
+  $("people").hidden = member || !(me && me.can_invite);
+  if (GMAIL_BACK && !gmailToasted && me && me.gmail.connected) { gmailToasted = true; showToast(`Gmail connected: ${me.gmail.email}.`); }
+  paintGetStarted();
+}
+
+// Get started: connect Gmail, then the first-run flows
+
+const ONBOARD_DONE = "discreto.onboard";
+function flowsDone() { try { return JSON.parse(localStorage.getItem(ONBOARD_DONE)) || []; } catch { return []; } }
+
+function paintGetStarted() {
+  const box = $("getstarted");
+  const member = Boolean(me && me.role === "member");
+  const needsGmail = member && !me.gmail.connected;
+  const show = Boolean(me) && (needsGmail || me.first_run === true);
+  box.hidden = !show;
+  $("suggestions").hidden = show;
+  if (!show) return;
+  $("gs-gmail").hidden = !needsGmail;
+  $("gs-flows").hidden = needsGmail;
+  const name = (me.label || "").split(" ")[0];
+  if (needsGmail) {
+    $("gs-title").textContent = name ? `Welcome, ${name}` : "Welcome";
+    $("gs-text").textContent = me.gmail.can_connect
+      ? "Connect your Gmail to get started. It takes a minute."
+      : "Gmail can't be connected yet: the person who shared Discreto still has to finish setting it up.";
+    $("gs-connect").disabled = !me.gmail.can_connect;
+    return;
+  }
+  $("gs-title").textContent = "Let's set up your inbox";
+  $("gs-text").textContent = "Pick one, or do it all. Discreto suggests; nothing in your Gmail changes until you approve it.";
+  const done = flowsDone();
+  const list = $("gs-list");
+  list.replaceChildren();
+  for (const f of ONBOARDING) {
+    const li = el("li", "", done.includes(f.id) ? "done" : "");
+    const b = button("", () => runFlow(f.id, f.prompt), "gs-flow");
+    b.append(el("strong", f.title), el("span", f.blurb, "meta"));
+    li.append(b);
+    list.append(li);
+  }
+}
+
+function finishOnboarding() {
+  api("/api/me/onboarded", { method: "POST", quiet: true }).catch(() => {});
+  if (me) me.first_run = false;
+  paintGetStarted();
+}
+
+function runFlow(id, prompt) {
+  const done = [...new Set([...flowsDone(), id])];
+  try { localStorage.setItem(ONBOARD_DONE, JSON.stringify(done)); } catch {}
+  if (ONBOARDING.every((f) => done.includes(f.id))) finishOnboarding();
+  sendChat(prompt);
+}
+
+$("gs-all").addEventListener("click", () => { finishOnboarding(); sendChat(ONBOARDING_ALL); });
+$("gs-later").addEventListener("click", finishOnboarding);
+
+$("gs-connect").addEventListener("click", async () => {
+  const b = $("gs-connect");
+  b.disabled = true;
+  try {
+    const { url } = await api("/api/google/begin", { method: "POST", body: { origin: location.origin } });
+    // Only ever Google's own sign-in page.
+    if (!/^https:\/\/accounts\.google\.com\//.test(url)) throw new Error("Discreto sent an unexpected sign-in address");
+    location.href = url;
+  } catch (err) {
+    showToast(`Couldn't start Google sign-in: ${err.message}`);
+    b.disabled = false;
+  }
+});
+
+// Share Discreto (the owner)
+
+function inviteLink(code) { return `${location.origin}${location.pathname}#invite=${code}`; }
+
+async function loadPeople() {
+  if ($("people").hidden) return;
+  let got;
+  try { got = await api("/api/invites", { quiet: true }); } catch (err) { $("people-msg").textContent = err.message; return; }
+  const notes = [];
+  if (!got.google) notes.push("Invited people connect Gmail through your Google client, which isn't set up here yet.");
+  if (!got.storage_key_known) notes.push("Unlock storage from this page once, so invited people can open Discreto after a restart.");
+  $("people-msg").textContent = notes.join(" ");
+  if (got.wake) $("wake-msg").textContent = "A start key is saved: invited people can start Discreto when it's stopped. Save an empty box to clear it.";
+  const list = $("people-list");
+  list.replaceChildren();
+  for (const m of got.members.filter((x) => !x.removed)) {
+    const li = el("li");
+    li.append(el("strong", m.label || "Someone"), el("span", ` joined ${since(m.created)}${m.open ? ", signed in now" : ""}`, "meta"));
+    const rm = button("Remove", () => {}, "link");
+    armTwoTaps(rm, "Tap again to remove", async () => {
+      try { await api(`/api/members/${m.uid}`, { method: "DELETE" }); showToast(`${m.label || "They"} can't sign in any more.`); }
+      catch (err) { showToast(err.message); }
+      loadPeople();
+    });
+    li.append(rm);
+    list.append(li);
+  }
+  const now = Date.now() / 1000;
+  for (const i of got.invites.filter((x) => x.state === "open" && x.expires > now)) {
+    const li = el("li");
+    li.append(el("strong", i.label || "Invite"), el("span", ` invite open until ${since(i.expires)}`, "meta"));
+    li.append(button("Cancel", async () => {
+      try { await api(`/api/invites/${i.id}`, { method: "DELETE" }); } catch (err) { showToast(err.message); }
+      loadPeople();
+    }, "link"));
+    list.append(li);
+  }
+}
+
+$("wake-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const key = $("wake-key").value.trim();
+  try {
+    const got = await api("/api/settings/wake", { method: "PUT", body: { key } });
+    $("wake-key").value = "";
+    $("wake-msg").textContent = got.wake
+      ? "Saved. Invited people get it, locked with their passkey, the next time they sign in."
+      : "Cleared. Invited people can't start Discreto any more.";
+  } catch (err) { $("wake-msg").textContent = `Not saved: ${err.message}`; }
+});
+
+$("people").addEventListener("toggle", () => { if ($("people").open) loadPeople(); });
+
+$("people-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const label = $("people-name").value.trim();
+  try {
+    const got = await api("/api/invites", { method: "POST", body: { label } });
+    $("people-url").textContent = inviteLink(got.code);
+    $("people-link").hidden = false;
+    $("people-share").hidden = !navigator.share;
+    $("people-name").value = "";
+    loadPeople();
+  } catch (err) { $("people-msg").textContent = `No invite made: ${err.message}`; }
+});
+$("people-copy").addEventListener("click", async () => {
+  showToast((await copyText($("people-url").textContent)) ? "Invite link copied." : "Couldn't copy. Select the link and copy it.");
+});
+$("people-share").addEventListener("click", () => {
+  navigator.share({ title: "Discreto", text: "Here's your invite to Discreto, my private Gmail assistant.", url: $("people-url").textContent }).catch(() => {});
+});
+
 const SKIP_PUBLISHED = "discreto.skipPublished";
 armTwoTaps($("login-forget"), "Tap again to forget the keys", () => {
   forgetVault();
@@ -1102,8 +1447,12 @@ const saveChat = () => {
 };
 saveChat(); // drops the messages older versions kept here
 
-const SUGGESTIONS = ["What's waiting for my approval?", "Summarize today's mail", "What needs me this week?",
-  "Which subscriptions do I never open?"];
+// The chips under the chat box: the first-run flows first, then everyday questions.
+const SUGGESTIONS = [
+  ...ONBOARDING.map((f) => ({ label: f.title.replace(/ your /, " my "), prompt: f.prompt })),
+  { label: "What's waiting for my approval?" },
+  { label: "What needs me this week?" },
+];
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 function icon(paths) {
@@ -2168,7 +2517,7 @@ $("chat-form").addEventListener("submit", (e) => {
 
 $("chat-new").addEventListener("click", () => startChat());
 
-for (const q of SUGGESTIONS) $("suggestions").append(button(q, () => sendChat(q), "chip-btn"));
+for (const q of SUGGESTIONS) $("suggestions").append(button(q.label, () => sendChat(q.prompt || q.label), "chip-btn"));
 greet();
 syncEmpty();
 let chatRestored = false;
@@ -3557,11 +3906,15 @@ async function paintRemember() {
   // A device whose keys also came from there follows a newer copy made for this site.
   // The keys' copy and the health check go out together: they don't depend on each other.
   const up = isUp();
-  if (!localStorage.getItem(SKIP_PUBLISHED)) adoptVault(bootVault = await publishedVault(CONFIG_REPO));
-  if (!(await up)) { showStopped(); return; }
+  // An invited person's device keeps its own passkey: the owner's published keys aren't for it.
+  const memberHere = Boolean(INVITE) || isMemberDevice();
+  if (!memberHere && !localStorage.getItem(SKIP_PUBLISHED)) adoptVault(bootVault = await publishedVault(CONFIG_REPO));
+  if (!(await up)) { if (memberHere) showMemberStopped(); else showStopped(); return; }
   if (!(await verify())) return;
   for (const b of document.querySelectorAll("button.bio")) b.textContent = `Unlock with ${BIO}`;
   await paintRemember();
-  if (token) await start();
+  if (INVITE) showInvite();
+  else if (memberHere && !token) showMemberLogin(true);
+  else if (token) await start();
   else showLogin();
 })();

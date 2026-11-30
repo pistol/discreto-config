@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=32">
+  <link rel="stylesheet" href="styles.css?v=33">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -18,6 +18,7 @@
   <link rel="modulepreload" href="shell.js?v=1">
   <link rel="modulepreload" href="model-stats.js?v=1">
   <link rel="modulepreload" href="session.js?v=2">
+  <link rel="modulepreload" href="member.js?v=2">
 </head>
 <body>
   <header id="topbar">
@@ -40,7 +41,28 @@
         <button type="submit">Sign in</button>
       </form>
       <button type="button" id="login-forget" class="link" hidden>Forget the keys saved on this device</button>
+      <button type="button" id="login-member" class="link">I was invited: sign in with my passkey</button>
     </div>
+    <div id="member-login" class="unlock" hidden>
+      <button type="button" id="member-passkey" class="primary big">Sign in with your passkey</button>
+      <p id="member-msg" class="meta" hidden></p>
+      <button type="button" id="member-owner" class="link">Sign in as the owner instead</button>
+    </div>
+  </section>
+
+  <section id="invite" class="invite" hidden>
+    <h1>You're invited to Discreto</h1>
+    <p>Discreto is a private assistant for your Gmail. It runs inside a verified enclave, so your mail is read there and nobody else can see it, not even the person who shared it with you.</p>
+    <ol class="invite-steps">
+      <li>Make a passkey for Discreto. Face ID or Touch ID opens it, and it syncs to your other devices.</li>
+      <li>Connect your Gmail with Google.</li>
+      <li>Let Discreto look through your mail and suggest what to tidy. Nothing changes until you approve it.</li>
+    </ol>
+    <form id="invite-form">
+      <input id="invite-name" type="text" autocomplete="given-name" placeholder="Your first name" maxlength="60">
+      <button type="submit" id="invite-go" class="primary big">Create my passkey</button>
+    </form>
+    <p id="invite-msg" class="meta" role="status"></p>
   </section>
 
   <section id="stopped" hidden>
@@ -49,6 +71,7 @@
       <input id="gh-token" type="password" autocomplete="off" placeholder="GitHub token">
       <button type="submit" id="start-btn">Start Discreto</button>
     </form>
+    <button type="button" id="member-start" class="primary big" hidden>Start Discreto</button>
   </section>
 
   <section id="blocked" hidden>
@@ -120,6 +143,19 @@
     <div id="tab-chat" class="tab">
       <div id="chat-empty" class="chat-empty">
         <h1 id="greeting" class="greeting">Hello!</h1>
+        <section id="getstarted" class="getstarted" hidden aria-labelledby="gs-title">
+          <h2 id="gs-title"></h2>
+          <p id="gs-text" class="meta"></p>
+          <div id="gs-gmail" hidden>
+            <button type="button" id="gs-connect" class="primary big">Connect Gmail</button>
+            <p class="meta">Google may say the app isn't verified. It's the private app this Discreto signs in with: tap Advanced, then continue. Discreto asks to read your mail and manage your filters.</p>
+          </div>
+          <div id="gs-flows" hidden>
+            <ul id="gs-list" class="gs-list"></ul>
+            <button type="button" id="gs-all" class="primary">Do all of it</button>
+            <button type="button" id="gs-later" class="link">Not now</button>
+          </div>
+        </section>
       </div>
       <div id="chat-head" class="chat-head" hidden></div>
       <div id="messages" class="messages"></div>
@@ -168,7 +204,28 @@
       </form>
       <input id="memory-q" type="search" placeholder="Search what I know">
       <ul id="memory"></ul>
-      <details class="import">
+      <details id="people" class="import" hidden>
+        <summary class="meta">Share Discreto</summary>
+        <p class="meta">Invite someone to use Discreto with their own Gmail. Their data is encrypted with their own passkey, so you can't read it, and they can't see yours.</p>
+        <form id="people-form">
+          <input id="people-name" type="text" placeholder="Their name" maxlength="60" autocomplete="off">
+          <button type="submit">Make an invite link</button>
+        </form>
+        <div id="people-link" hidden>
+          <p class="meta">Send them this link yourself. It works once, for 7 days.</p>
+          <pre id="people-url"></pre>
+          <button type="button" id="people-copy">Copy</button>
+          <button type="button" id="people-share" hidden>Share</button>
+        </div>
+        <form id="wake-form">
+          <input id="wake-key" type="password" autocomplete="off" placeholder="Start key for invited people">
+          <button type="submit">Save</button>
+        </form>
+        <p id="wake-msg" class="meta">A Tinfoil admin key that can only deploy this instance lets invited people start Discreto when it's stopped.</p>
+        <p id="people-msg" class="meta"></p>
+        <ul id="people-list" class="people-list"></ul>
+      </details>
+      <details id="import-box" class="import">
         <summary class="meta">Import saved data from an old volume</summary>
         <p class="meta">A Discreto database file (.sqlite3) from an old volume. It goes only to the verified enclave and is merged into your saved data. Unlock storage first.</p>
         <input id="import-file" type="file" accept=".sqlite3,.sqlite,.db,application/octet-stream">
@@ -197,6 +254,6 @@
     <div id="verify-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=75"></script>
+  <script type="module" src="app.js?v=77"></script>
 </body>
 </html>
