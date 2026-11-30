@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.80";
+const PAGE_VERSION = "0.0.81";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2275,7 +2275,7 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
   div.copyText = text;
   if (who === "assistant" && trace?.length) {
-    div.append(stepsBlock(trace, { ms: usage?.ms || 0 }).node);
+    div.append(stepsBlock(trace, { ms: usage?.wall_ms || usage?.ms || 0 }).node);
   } else if (who === "assistant" && thinking) {
     const d = el("details", null, "thought");
     d.append(el("summary", usage?.ms ? `Thought for ${Math.max(1, Math.round(usage.ms / 1000))}s` : "Thought process"), el("div", thinking, "thought-body"));
@@ -2490,7 +2490,7 @@ function summarizeUsage(out) {
   const t = u.totals || {};
   const models = Object.keys(u.by_model || {}).map((id) => modelById(id)?.label || id);
   const caveats = [...new Set(Object.keys(u.by_model || {}).map((id) => modelById(id)?.caveat).filter(Boolean))];
-  return { models, caveats, tokens_in: t.tokens_in ?? null, tokens_out: t.tokens_out ?? null, ms: t.ms || 0,
+  return { models, caveats, tokens_in: t.tokens_in ?? null, tokens_out: t.tokens_out ?? null, ms: t.ms || 0, wall_ms: t.wall_ms || 0,
     cost: typeof out.cost_usd === "number" ? out.cost_usd : null };
 }
 
