@@ -696,3 +696,4 @@ table.settings-table td:first-child, table.settings-table th:first-child { text-
 body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 .chat-head.incog .chat-head-k { color: var(--fg); font-weight: 600; }
 .chat-head.incog .chat-head-t { white-space: normal; }
+#persona-btn.on { color: var(--accent-fg); background: var(--accent); }

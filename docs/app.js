@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.84";
+const PAGE_VERSION = "0.0.85";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1871,6 +1871,9 @@ let pendingTurn = null;
 // page leaves the chat or reloads. Discreto can only read in it: no memory, no plan, no Gmail step.
 let incognito = false;
 let incogTurns = [];   // [{ role, content }]
+// A persona steers one chat from its first message (Financial advisor, Tax expert). It is picked
+// before the first message and kept with the conversation; an incognito chat keeps it here only.
+let personaId = "general";
 try {
   const kept = JSON.parse(sessionStorage.getItem(CHAT_KEY)) || {};
   chatId = typeof kept.chatId === "string" ? kept.chatId : null;
@@ -2212,6 +2215,7 @@ async function loadModels() {
     return;
   }
   renderTrigger();
+  showChatHead(); // the persona picker and the persona's name need the list
 }
 
 // Output tokens per second over a reply's model calls. Call time includes reading the
@@ -2565,6 +2569,7 @@ function dropTurn(turn) {
 
 async function sendChat(message) {
   addMessage("user", message);
+  paintPersona(); // picked before the first message, fixed after it
   setThinking(true);
   const { model, effort } = currentPick();
   const gen = chatGen;
@@ -2581,8 +2586,8 @@ async function sendChat(message) {
   let resumed = false;
   try {
     const body = incog
-      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn }
-      : { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn };
+      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId }
+      : { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId };
     const out = await api("/api/chat", { method: "POST", body });
     unfollow();
     pendingMsg.remove();
@@ -2630,19 +2635,59 @@ async function sendChat(message) {
 // Saved conversations
 
 function showChatHead() {
+  paintPersona();
   const head = $("chat-head");
   head.replaceChildren();
   head.classList.toggle("incog", incognito);
+  const who = personaId !== "general" ? personaName(personaId) : "";
+  const k = (first) => el("span", [first, who].filter(Boolean).join(" · "), "chat-head-k");
   if (incognito) {
     head.hidden = false;
-    head.append(el("span", "Incognito", "chat-head-k"),
-      el("span", "Not saved. Discreto only reads here: nothing is remembered or changed.", "chat-head-t"));
+    head.append(k("Incognito"), el("span", "Not saved or remembered. Gmail changes still wait for your approval.", "chat-head-t"));
     return;
   }
   const about = chatAbout?.text || (chatId && chatTitle);
+  if (!about && who) {
+    head.hidden = false;
+    head.append(el("span", "Persona", "chat-head-k"), el("span", who, "chat-head-t"));
+    return;
+  }
   head.hidden = !about;
   if (!about) return;
-  head.append(el("span", chatAbout || currentAbout ? "About" : "Conversation", "chat-head-k"), el("span", about, "chat-head-t"));
+  head.append(k(chatAbout || currentAbout ? "About" : "Conversation"), el("span", about, "chat-head-t"));
+}
+
+// The persona picker, next to the conversations button, shown until the chat's first message.
+const personaList = () => (Array.isArray(offer?.personas) ? offer.personas : []);
+const personaName = (id) => personaList().find((p) => p.id === id)?.name || "";
+function paintPersona() {
+  const b = $("persona-btn");
+  b.parentElement.hidden = !personaList().length || !!$("messages").querySelector(".msg");
+  b.classList.toggle("on", personaId !== "general");
+  const label = `Persona: ${personaName(personaId) || "General"}`;
+  b.title = label;
+  b.setAttribute("aria-label", label);
+}
+function closePersonaMenu() {
+  $("persona-menu").hidden = true;
+  $("persona-btn").setAttribute("aria-expanded", "false");
+}
+function openPersonaMenu() {
+  const menu = $("persona-menu");
+  menu.replaceChildren(el("div", "Steer this chat", "m-head"));
+  for (const p of personaList()) {
+    const text = el("span", null, "m-text");
+    text.append(el("span", p.name, "m-name"), el("span", p.detail || "", "m-meta"));
+    menu.append(menuRow([text], { selected: p.id === personaId, onPick: () => {
+      personaId = p.id;
+      closePersonaMenu();
+      showChatHead();
+      $("chat-input").focus();
+    } }));
+  }
+  menu.hidden = false;
+  $("persona-btn").setAttribute("aria-expanded", "true");
+  focusMenu(menu);
 }
 
 let currentAbout = null; // the plan item id the open saved conversation is about
@@ -2666,6 +2711,7 @@ function setIncognito(on) {
 
 function startChat(about = null, { incog = false } = {}) {
   setIncognito(incog && !about);
+  personaId = "general";
   chatId = null;
   pendingTurn = null; // a turn left behind in another conversation isn't this one's
   usePick({});
@@ -2702,6 +2748,7 @@ async function openChat(id) {
   }
   if (my !== openSeq) return false;
   setIncognito(false);
+  personaId = typeof chat.persona === "string" ? chat.persona : "general";
   chatId = chat.id;
   usePick(pickFor(chat.id));
   chatAbout = null;
@@ -2820,6 +2867,7 @@ function renderChatsMenu() {
   menu.append(menuRow([icon(["M12 5v14", "M5 12h14"]), el("span", "New chat", "m-text")], { onPick: () => startChat() }));
   menu.append(menuRow([icon(INCOG_ICON), el("span", "New incognito chat", "m-text")],
     { selected: incognito, onPick: () => startChat(null, { incog: true }) }));
+
   if ($("messages").querySelector(".msg")) {
     menu.append(menuRow([icon(COPY_ICON), el("span", "Copy this conversation", "m-text")],
       { onPick: () => { closeChatsMenu(); copyChat(); } }));
@@ -2871,6 +2919,14 @@ $("chats-menu").addEventListener("click", (e) => e.stopPropagation());
 menuKeys($("chats-menu"), $("chat-list"), closeChatsMenu);
 document.addEventListener("click", () => { if (!$("chats-menu").hidden) closeChatsMenu(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("chats-menu").hidden) closeChatsMenu(); });
+$("persona-btn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("persona-menu").hidden ? openPersonaMenu() : closePersonaMenu();
+});
+$("persona-menu").addEventListener("click", (e) => e.stopPropagation());
+menuKeys($("persona-menu"), $("persona-btn"), closePersonaMenu);
+document.addEventListener("click", () => { if (!$("persona-menu").hidden) closePersonaMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("persona-menu").hidden) closePersonaMenu(); });
 
 // Decisions: what waits on you, asked in the chat with an option button each.
 // Picking an option runs the steps Discreto froze for it, which is your
