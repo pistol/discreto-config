@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.92";
+const PAGE_VERSION = "0.0.93";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -564,7 +564,9 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function isUp(timeoutMs = 0) {
+// Every check gives up after a few seconds: a request that hangs while Discreto boots (seen on
+// iPhone) would otherwise stall the start loop's counter and keep it waiting after it's up.
+async function isUp(timeoutMs = 5000) {
   try {
     const signal = timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
     const r = await fetch(`${ENCLAVE_URL}/healthz`, { cache: "no-store", signal });
