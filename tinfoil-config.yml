@@ -38,7 +38,7 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:e4d35f66d5fd9e21b06e7414e067caafbdc177539177a898af975909775c0fcf"
+    image: "ghcr.io/pistol/discreto@sha256:486f8ec9b80cc1fc78dda4cb2a9af57c73f2df063f0c239b14a0020c0a86240e"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
     networks: [internal, mail]
     env:
@@ -53,7 +53,7 @@ containers:
       # Enables /mcp and OAuth for the Claude custom connector. Must be this enclave's own URL.
       - PUBLIC_URL: "https://app.discreto.containers.tinfoil.dev"
       # Stop after this many minutes without use; 0 turns it off. Needs TINFOIL_STOP_KEY.
-      - IDLE_STOP_MINUTES: "60"
+      - IDLE_STOP_MINUTES: "2880"
       - TINFOIL_CONTAINER_ID: "4b4989ce-7a75-4977-9436-010a64c701de"
     secrets:
       - BROKER_TOKEN
@@ -73,7 +73,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:e4d35f66d5fd9e21b06e7414e067caafbdc177539177a898af975909775c0fcf"
+    image: "ghcr.io/pistol/discreto@sha256:486f8ec9b80cc1fc78dda4cb2a9af57c73f2df063f0c239b14a0020c0a86240e"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001"]
     networks: [internal, inference]
     env:
