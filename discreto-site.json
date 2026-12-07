@@ -11,6 +11,6 @@
   "phala": true,
   "freeze": true,
   "container_id": "4b4989ce-7a75-4977-9436-010a64c701de",
-  "idle_minutes": 2880,
+  "idle_minutes": 60,
   "web_domain": "discreto.valentin.pistol.net"
 }
