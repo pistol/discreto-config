@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.99";
+const PAGE_VERSION = "0.0.100";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2416,6 +2416,10 @@ function toolLine(e) {
 // otherwise stays below the steps.
 function nowLine(now, status = "") {
   if (now?.kind === "thinking") return "Thinking";
+  if (now?.kind === "reading") {
+    const what = now.n > 1 ? `your ${now.n} files` : "your file";
+    return now.text ? `Reading ${what} again, as text only` : `Reading ${what}`;
+  }
   if (now?.kind === "tool") {
     const doing = STEP_TOOLS[now.tool]?.[2] || `Using ${now.tool}`;
     return now.n > 1 ? `${doing} ×${now.n}` : doing;
