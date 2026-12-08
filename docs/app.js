@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.98";
+const PAGE_VERSION = "0.0.99";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1519,6 +1519,13 @@ async function loadSettings() {
   body.replaceChildren();
   const owner = s.role !== "member";
 
+  // About, first, so the version is easy to find (phones show no corner label)
+  body.append(section("About", factsList([
+    ["Version", `Discreto ${releaseName()}`],
+    ["Deployed", deployedAt ? new Date(deployedAt).toLocaleString() : ""],
+    ["Server", runInfo && runInfo.version ? `v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}` : ""],
+  ])));
+
   // Account
   const acct = el("div", null, "person-name");
   acct.append(el("strong", s.label || s.user), el("span", owner ? "Admin" : "Invited", `chip ${owner ? "c-info" : ""}`));
@@ -1610,12 +1617,6 @@ async function loadSettings() {
   if (s.volume) storeFacts.push(["Encrypted volume", `${fmtBytes(s.volume.used_bytes)} used of ${fmtBytes(s.volume.total_bytes)}`]);
   body.append(section("Storage", factsList(storeFacts)));
 
-  // About
-  body.append(section("About", factsList([
-    ["Version", `Discreto ${releaseName()}`],
-    ["Deployed", deployedAt ? new Date(deployedAt).toLocaleString() : ""],
-    ["Server", runInfo && runInfo.version ? `v${runInfo.version}${runInfo.started ? `, since ${since(runInfo.started)}` : ""}` : ""],
-  ])));
 }
 
 $("settings-btn").addEventListener("click", () => showTab("settings"));
@@ -2379,25 +2380,26 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
 // Steps: what the model thought and which tools it used, live while a turn runs and
 // folded away under each reply afterwards.
 
+// Each tool as [done, to do, doing now].
 const STEP_TOOLS = {
-  "mail.search": ["Searched your mail", "Search your mail"],
-  "mail.read": ["Read an email", "Read an email"],
-  "mail.stats": ["Counted your mail", "Count your mail"],
-  "mail.scan": ["Scanned your mailbox", "Scan your mailbox"],
-  "gmail.count": ["Counted messages in Gmail", "Count messages in Gmail"],
-  "gmail.archive": ["Archived in Gmail", "Archive in Gmail"],
-  "gmail.label": ["Labeled in Gmail", "Label in Gmail"],
-  "gmail.filter": ["Made a Gmail filter", "Make a Gmail filter"],
-  "gmail.trash": ["Moved mail to the trash", "Move mail to the trash"],
-  "gmail.filters": ["Listed your Gmail filters", "List your Gmail filters"],
-  "gmail.filter_delete": ["Deleted a Gmail filter", "Delete a Gmail filter"],
-  "gmail.apply_filter": ["Applied a Gmail filter", "Apply a Gmail filter"],
-  "approvals.list": ["Checked what waits for approval", "Check approvals"],
-  "plan.add_option": ["Added an option to a decision", "Add an option to a decision"],
-  "calendar.list": ["Checked your calendar", "Check your calendar"],
-  "memory.read": ["Read what it remembers", "Read memory"],
-  "memory.write": ["Remembered something", "Remember something"],
-  "web.search": ["Searched the web", "Search the web"],
+  "mail.search": ["Searched your mail", "Search your mail", "Searching your mail"],
+  "mail.read": ["Read an email", "Read an email", "Reading an email"],
+  "mail.stats": ["Counted your mail", "Count your mail", "Counting your mail"],
+  "mail.scan": ["Scanned your mailbox", "Scan your mailbox", "Scanning your mailbox"],
+  "gmail.count": ["Counted messages in Gmail", "Count messages in Gmail", "Counting messages in Gmail"],
+  "gmail.archive": ["Archived in Gmail", "Archive in Gmail", "Archiving in Gmail"],
+  "gmail.label": ["Labeled in Gmail", "Label in Gmail", "Labeling in Gmail"],
+  "gmail.filter": ["Made a Gmail filter", "Make a Gmail filter", "Making a Gmail filter"],
+  "gmail.trash": ["Moved mail to the trash", "Move mail to the trash", "Moving mail to the trash"],
+  "gmail.filters": ["Listed your Gmail filters", "List your Gmail filters", "Listing your Gmail filters"],
+  "gmail.filter_delete": ["Deleted a Gmail filter", "Delete a Gmail filter", "Deleting a Gmail filter"],
+  "gmail.apply_filter": ["Applied a Gmail filter", "Apply a Gmail filter", "Applying a Gmail filter"],
+  "approvals.list": ["Checked what waits for approval", "Check approvals", "Checking approvals"],
+  "plan.add_option": ["Added an option to a decision", "Add an option to a decision", "Adding an option to a decision"],
+  "calendar.list": ["Checked your calendar", "Check your calendar", "Checking your calendar"],
+  "memory.read": ["Read what it remembers", "Read memory", "Reading memory"],
+  "memory.write": ["Remembered something", "Remember something", "Remembering something"],
+  "web.search": ["Searched the web", "Search the web", "Searching the web"],
 };
 
 function toolLine(e) {
@@ -2407,6 +2409,18 @@ function toolLine(e) {
   if (e.status === "error") return [`${todo}: failed`, "bad"];
   if (e.status === "running") return [`${todo}: running`, "wait"];
   return [done, "ok"];
+}
+
+// The live line beside the timer: what the turn is doing this moment, thinking or the tool that
+// runs. A Discreto too old to say falls back to a job's own line (a mailbox scan's count), which
+// otherwise stays below the steps.
+function nowLine(now, status = "") {
+  if (now?.kind === "thinking") return "Thinking";
+  if (now?.kind === "tool") {
+    const doing = STEP_TOOLS[now.tool]?.[2] || `Using ${now.tool}`;
+    return now.n > 1 ? `${doing} ×${now.n}` : doing;
+  }
+  return status || "";
 }
 
 const secs = (ms) => `${Math.max(1, Math.round(ms / 1000))}s`;
@@ -2466,9 +2480,12 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
       run = ok ? { tool: e.tool, label: row.querySelector(".step-k"), n: 1 } : null;
     }
   };
-  const status = (text) => {
+  let doing = "";
+  const status = (text, now = null) => {
     statusRow.textContent = text || "";
     statusRow.hidden = !text || !node.classList.contains("live");
+    doing = nowLine(now, text);
+    paintLive();
   };
   const finish = (list, took) => {
     add(list);
@@ -2480,12 +2497,17 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
     body.append(done);
     node.classList.remove("open", "live");
   };
+  // "Working, 12s · Searching the web", the second half changing as the turn moves on.
+  const paintLive = () => {
+    if (!node.classList.contains("live")) return;
+    const s = Math.round((Date.now() - t0) / 1000);
+    label.textContent = s < 4 ? `${doing || "Thinking"}...` : `Working, ${s}s${doing ? ` · ${doing}` : ""}`;
+  };
   if (live) {
     node.classList.add("open", "live");
     const tick = () => {
       if (!node.classList.contains("live")) return;
-      const s = Math.round((Date.now() - t0) / 1000);
-      label.textContent = s < 4 ? "Thinking..." : `Working, ${s}s`;
+      paintLive();
       setTimeout(tick, 1000);
     };
     tick();
@@ -2655,7 +2677,7 @@ function followTurn(turn, steps) {
       try {
         const { list, live } = await liveSteps(turn, have);
         if (stop) break;
-        steps.status(live.status);
+        steps.status(live.status, live.now);
         if (list.length > have.length) {
           have = list;
           const follow = nearEnd();
@@ -3092,7 +3114,7 @@ function resumeTurn(id, turn, prompt = "") {
         live = r.live;
         misses = 0;
         if (r.list.length > have.length) { have = r.list; steps.add(have); }
-        steps.status(live.status);
+        steps.status(live.status, live.now);
       } catch (err) {
         // Stopped for good (the stopped page), or a real error: stop following.
         if (!err.cutOff || ++misses > 120 || $("app").hidden) break;

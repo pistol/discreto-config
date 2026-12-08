@@ -224,7 +224,8 @@ details.thought[open] summary::before { transform: rotate(90deg); }
 .thought-body { white-space: pre-wrap; margin-top: 6px; padding: 10px 12px; border-radius: 12px; background: var(--surface); font-size: 13px; max-height: 320px; overflow: auto; }
 /* Steps: the model's thinking and tool use, live and then folded under the reply */
 .steps { margin: 0 0 12px; font-size: 14px; color: var(--fg2); }
-.steps-head { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 2px 0; background: none; color: var(--fg2); font-size: 14px; cursor: pointer; }
+.steps-head { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 2px 0; background: none; color: var(--fg2); font-size: 14px; cursor: pointer; max-width: 100%; text-align: left; }
+.steps-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps-chev { display: inline-block; transition: transform .15s; font-size: 16px; line-height: 1; }
 .steps.open > .steps-head .steps-chev { transform: rotate(90deg); }
 .steps.live .steps-head > span:first-child { animation: pulse 1.6s ease-in-out infinite; }
