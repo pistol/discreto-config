@@ -668,6 +668,8 @@ button.pk::before { content: ""; width: 20px; height: 20px; flex: none; backgrou
 .person-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .person-who .meta { overflow-wrap: anywhere; }
 .person-actions { display: flex; align-items: center; gap: 2px; }
+.people-list li.person-usage { display: flex; flex-direction: column; gap: 8px; padding: 2px 12px 12px; border-bottom: 1px solid var(--line); }
+.people-list li.person-usage[hidden] { display: none; }
 .person-actions .icon-btn { width: 36px; height: 36px; color: var(--link); }
 .row-form { display: flex; gap: 8px; }
 .row-form input { flex: 1; min-width: 0; }

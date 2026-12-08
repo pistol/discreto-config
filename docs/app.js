@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.100";
+const PAGE_VERSION = "0.0.101";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1258,6 +1258,57 @@ function personRow(name, chips, detail, actions) {
   return li;
 }
 
+// An invited person's use over the last 30 days, as counts only (members.Registry.usage):
+// one line in their row, and a panel under it with the days and the models.
+function memberUsageLine(u) {
+  const t = u.totals || {};
+  const turns = (u.by_run && u.by_run.chat && u.by_run.chat.turns) || 0;
+  const checks = (u.by_run && u.by_run.triage && u.by_run.triage.turns) || 0;
+  const parts = [u.last_seen ? `Active ${since(u.last_seen)}` : "Not active yet"];
+  parts.push(`${fmtNum(u.active_days || 0)} ${u.active_days === 1 ? "day" : "days"} active`);
+  parts.push(`${fmtNum(turns)} ${turns === 1 ? "reply" : "replies"}`);
+  if (checks) parts.push(`${fmtNum(checks)} inbox ${checks === 1 ? "check" : "checks"}`);
+  const tokens = (t.tokens_in || 0) + (t.tokens_out || 0);
+  if (tokens) parts.push(`${fmtTokens(tokens)} tokens`);
+  if (t.cost_usd) parts.push(`$${t.cost_usd.toFixed(2)}`);
+  if (t.errors) parts.push(`${fmtNum(t.errors)} failed`);
+  return `${parts.join(" · ")} (30 days)`;
+}
+
+function memberUsageDetails(u) {
+  const box = el("li", null, "person-usage");
+  const t = u.totals || {};
+  const chat = (u.by_run && u.by_run.chat) || {};
+  const row = el("div", null, "stat-row");
+  row.append(stat(fmtNum(u.active_days || 0), "days active"),
+    stat(fmtNum(chat.turns || 0), "replies"),
+    stat(chat.turns ? `${Math.round((chat.wall_ms || 0) / chat.turns / 1000)}s` : "·", "per reply"),
+    stat(fmtNum(t.errors || 0), "failed", t.errors ? "warn" : ""));
+  if (t.cost_usd) row.append(stat(`$${t.cost_usd.toFixed(2)}`, "model cost"));
+  box.append(row);
+  const days = u.days || [];
+  if (days.some((d) => d.turns)) {
+    box.append(el("strong", "Replies and inbox checks per day", "sub"),
+      bars(days, (d) => d.turns, (d) => fmtDay(d.day),
+        (d) => `${fmtDay(d.day)}: ${fmtNum(d.turns)} runs${d.errors ? `, ${d.errors} failed` : ""}${d.cost_usd ? `, $${d.cost_usd.toFixed(2)}` : ""}`));
+  }
+  const models = Object.entries(u.by_model || {}).sort((a, b) => (b[1].tokens_in + b[1].tokens_out) - (a[1].tokens_in + a[1].tokens_out));
+  if (models.length) {
+    const tbl = el("table", null, "usage settings-table");
+    const hr = el("tr");
+    hr.append(el("th", "Model"), el("th", "Calls"), el("th", "In"), el("th", "Out"));
+    tbl.append(hr);
+    for (const [name, m] of models) {
+      const r = el("tr");
+      r.append(el("td", name), el("td", fmtNum(m.calls)), el("td", fmtTokens(m.tokens_in)), el("td", fmtTokens(m.tokens_out)));
+      tbl.append(r);
+    }
+    box.append(tbl);
+  }
+  box.append(el("p", "Counts only. What they ask and their mail open only with their passkey.", "meta"));
+  return box;
+}
+
 async function copyInvite(code, name) {
   showToast((await copyText(inviteLink(code))) ? `Invite link for ${name} copied.` : "Couldn't copy here.");
 }
@@ -1305,8 +1356,24 @@ async function loadPeople() {
     });
     const chips = [["Joined", "c-ok"]];
     if (m.open) chips.push(["Signed in now", ""]);
-    list.append(personRow(m.label || "Someone", chips,
-      `Joined ${since(m.created)} · ${m.gmail ? `Gmail: ${m.gmail}` : "Gmail not connected yet"}`, [rm]));
+    const actions = [rm];
+    let details = null;
+    if (m.usage) {
+      const more = button("Usage", () => {
+        details.hidden = !details.hidden;
+        more.setAttribute("aria-expanded", String(!details.hidden));
+      }, "link");
+      more.setAttribute("aria-expanded", "false");
+      actions.unshift(more);
+    }
+    const row = personRow(m.label || "Someone", chips,
+      `Joined ${since(m.created)} · ${m.gmail ? `Gmail: ${m.gmail}` : "Gmail not connected yet"}`, actions);
+    if (m.usage) {
+      row.querySelector(".person-who").append(el("span", memberUsageLine(m.usage), "meta"));
+      details = memberUsageDetails(m.usage);
+      details.hidden = true;
+      list.append(row, details);
+    } else list.append(row);
   }
   for (const i of open) {
     const name = i.label || "Invite";
@@ -1532,6 +1599,10 @@ async function loadSettings() {
   const acctFacts = [["Signs in with", owner ? "Access token, kept with your passkey" : "Your passkey"]];
   if (!owner && s.joined) acctFacts.push(["Joined", since(s.joined)]);
   body.append(section("Account", acct, factsList(acctFacts)));
+  if (!owner && s.owner_sees) {
+    body.lastChild.append(el("p", `Whoever invited you sees usage counts: ${s.owner_sees.join(", ")}. `
+      + "Never what you ask, what Discreto answers, or your mail.", "meta"));
+  }
 
   // What is set up
   const setup = s.setup || {};
