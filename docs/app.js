@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.96";
+const PAGE_VERSION = "0.0.97";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2397,6 +2397,7 @@ const STEP_TOOLS = {
   "calendar.list": ["Checked your calendar", "Check your calendar"],
   "memory.read": ["Read what it remembers", "Read memory"],
   "memory.write": ["Remembered something", "Remember something"],
+  "web.search": ["Searched the web", "Search the web"],
 };
 
 function toolLine(e) {
@@ -2430,7 +2431,8 @@ function stepRow(e) {
 }
 
 // A steps block. Live, it opens and grows as steps arrive; finish() folds it under a
-// "Worked for" line. Steps never change once shown, so new ones are only appended.
+// "Worked for" line. Steps never change once shown, so new ones are only appended, except
+// that a repeat of the tool on the last row raises that row's count.
 function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   const node = el("div", null, "steps");
   const head = el("button", null, "steps-head");
@@ -2447,8 +2449,22 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   statusRow.hidden = true;
   body.append(statusRow);
   // The live line may already be gone (a finished block): then the rows just go at the end.
+  // The same tool finishing several times in a row is one row with a count ("Searched the web ×6")
+  // that goes up in place, so a long run of searches doesn't fill the screen.
+  let run = null; // { tool, label, n } for the last row, while it is a finished tool step
   const add = (list) => {
-    for (; shown < list.length; shown++) body.insertBefore(stepRow(list[shown]), statusRow.parentNode === body ? statusRow : null);
+    for (; shown < list.length; shown++) {
+      const e = list[shown];
+      const ok = e.kind !== "thought" && toolLine(e)[1] === "ok";
+      if (ok && run && run.tool === e.tool) {
+        run.n += 1;
+        run.label.textContent = `${toolLine(e)[0]} ×${run.n}`;
+        continue;
+      }
+      const row = stepRow(e);
+      body.insertBefore(row, statusRow.parentNode === body ? statusRow : null);
+      run = ok ? { tool: e.tool, label: row.querySelector(".step-k"), n: 1 } : null;
+    }
   };
   const status = (text) => {
     statusRow.textContent = text || "";
