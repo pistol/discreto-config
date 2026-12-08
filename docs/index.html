@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=45">
+  <link rel="stylesheet" href="styles.css?v=46">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -173,6 +173,7 @@
       <div id="thinking" class="thinking" hidden><span class="spinner"></span> <span id="thinking-text">Thinking...</span></div>
       <div class="composer-wrap">
         <form id="chat-form" class="composer">
+          <div id="queue-row" class="queue-row" aria-live="polite" hidden></div>
           <div id="attach-row" class="attach-row" hidden></div>
           <textarea id="chat-input" rows="1" placeholder="Ask anything privately..." enterkeyhint="enter"></textarea>
           <input type="file" id="file-input" accept="image/*,application/pdf" multiple hidden>
@@ -288,6 +289,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=103"></script>
+  <script type="module" src="app.js?v=104"></script>
 </body>
 </html>

@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.97";
+const PAGE_VERSION = "0.0.98";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2359,7 +2359,7 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
   if (who === "assistant" && prompt && !cls.includes("note")) {
     if (!failed) $("messages").querySelectorAll(".msg-act.retry:not(.keep)").forEach((b) => b.remove());
     const retry = msgAction("Retry", RETRY_ICON, () => {
-      if ($("chat-send").disabled) { showToast("Wait for the reply in progress."); return; }
+      if (turnBusy) { showToast("Wait for the reply in progress."); return; }
       sendChat(prompt, promptFiles || []);
     });
     retry.classList.add("retry");
@@ -2540,11 +2540,52 @@ function syncEmpty() {
   $("tab-chat").classList.toggle("is-empty", empty);
 }
 
-// The live steps block shows the timer now, so this only holds Send while a turn runs.
+// The live steps block shows the timer now, so this only marks that a turn runs. Send stays
+// open: a message sent meanwhile waits in the queue and goes out when the reply finishes.
 function setThinking(on) {
   $("thinking").hidden = true;
-  $("chat-send").disabled = on;
+  turnBusy = on;
+  const label = on ? "Queue (sends when this reply finishes)" : "Send";
+  $("chat-send").title = label;
+  $("chat-send").setAttribute("aria-label", label);
   rainAnimate(on);
+  if (!on) setTimeout(sendNext, 0); // after the finished turn's own clean-up
+}
+
+// Messages sent while a reply runs wait here, oldest first, and go out one at a time, each
+// when the reply before it finishes. A switch to another conversation drops them (clearChat).
+let turnBusy = false;
+let sendQueue = [];
+let holdQueue = false; // agents paused: wait for the next message they send, not one failure each
+
+function queueMessage(message, files) {
+  sendQueue.push({ message, files });
+  paintQueue();
+}
+
+function sendNext() {
+  if (turnBusy || holdQueue || !sendQueue.length) return;
+  const { message, files } = sendQueue.shift();
+  paintQueue();
+  sendChat(message, files);
+}
+
+function paintQueue() {
+  const box = $("queue-row");
+  box.replaceChildren();
+  box.hidden = !sendQueue.length;
+  sendQueue.forEach((q, i) => {
+    const row = el("div", null, "queued");
+    const what = q.message || q.files.map((f) => f.name).join(", ");
+    const more = q.message && q.files.length ? ` (+${q.files.length} file${q.files.length > 1 ? "s" : ""})` : "";
+    row.append(el("span", i ? "Then" : "Next", "queued-k"), el("span", what + more, "queued-t"));
+    const x = button("", () => { sendQueue.splice(i, 1); paintQueue(); }, "icon-btn file-x");
+    x.setAttribute("aria-label", "Don't send this");
+    x.title = "Don't send this";
+    x.append(icon(["M6 6l12 12", "M18 6L6 18"]));
+    row.append(x);
+    box.append(row);
+  });
 }
 
 // Speed measured on this Discreto: output tokens per second of each model's calls, from
@@ -2693,6 +2734,7 @@ async function sendChat(message, files = takeAttachments()) {
     saveChat();
     if (err.status === 409 && /paused/.test(err.message)) {
       paintPause(true);
+      holdQueue = true; // queued messages wait for the next one they send, after they resume
       addMessage("assistant", "Agents are paused. Tap the play button at the top to resume them, then Retry.", { cls: "error", prompt: message });
     } else addMessage("assistant", err.message, { cls: "error", prompt: message, promptFiles: files });
   } finally {
@@ -2767,6 +2809,9 @@ function clearChat() {
   lastCalls = null;
   renderContext();
   $("messages").replaceChildren();
+  sendQueue = [];
+  holdQueue = false;
+  paintQueue();
   setThinking(false);
   syncEmpty();
 }
@@ -3057,20 +3102,24 @@ function resumeTurn(id, turn, prompt = "") {
     }
     steps.stop();
     if (gen !== chatGen) { dropTurn(turn); return; }
-    setThinking(false);
     pendingMsg.remove();
     // A newer Discreto says which conversation the turn was in, and null when it never had it.
     const target = live?.chat || id;
     const lost = live && !live.running && "chat" in live && !live.chat;
     if (target) {
       if (!chatId) { chatId = target; rememberPick(chatId); saveChat(); }
+      // Reloading the conversation clears it, queue included. Messages queued for it still go,
+      // once it's back, unless another conversation was opened meanwhile.
+      const waiting = sendQueue;
       const opened = await openChat(target);
+      if (chatGen === gen + 1 && chatId === target && waiting.length) { sendQueue = waiting.concat(sendQueue); paintQueue(); }
+      if (chatGen <= gen + 1) setThinking(false);
       if (!opened) {
         // Couldn't reload it (no signal again): keep the turn, so the next visit tries again.
         if (gen === chatGen) addMessage("assistant", "Couldn't load the reply yet. Reopen this conversation in a moment.", { cls: "error" });
         return;
       }
-    }
+    } else setThinking(false);
     dropTurn(turn);
     if (lost) addMessage("assistant", "No reply came back for that message. Tap Retry to send it again.", { cls: "error", prompt });
     else if (!target) addMessage("assistant", "Couldn't get the reply yet. It will be in your conversations once Discreto finishes.", { cls: "error" });
@@ -3298,10 +3347,14 @@ $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("chat-input");
   const message = input.value.trim();
-  if ((!message && !attachments.length) || $("chat-send").disabled) return;
+  if (!message && !attachments.length) return;
   input.value = "";
   autoGrow();
-  sendChat(message);
+  const files = takeAttachments();
+  if (turnBusy) { queueMessage(message, files); return; }
+  holdQueue = false;
+  if (sendQueue.length) { queueMessage(message, files); sendNext(); return; } // held ones go first
+  sendChat(message, files);
 });
 
 // Attachments: images and PDFs, from the + menu, drag and drop or paste. Images are made smaller

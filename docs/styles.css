@@ -718,6 +718,13 @@ body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 
 /* Attachments: chips over the chat box and under a message, and the drop target. */
 .attach-row[hidden] { display: none; }
+/* Messages waiting to send while a reply runs, over the chat box. */
+.queue-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.queue-row[hidden] { display: none; }
+.queued { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px dashed var(--line);
+  border-radius: 10px; font-size: 13px; color: var(--fg2); min-width: 0; }
+.queued-k { flex: none; font-size: 12px; color: var(--muted); }
+.queued-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .msg.user .file-chips { justify-content: flex-end; margin-bottom: 6px; }
 .file-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 4px 6px 4px 4px;
