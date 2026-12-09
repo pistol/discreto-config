@@ -23,7 +23,7 @@ networks:
       - certificates.trustedservices.intel.com
       # Phala's private-AI gateway called directly, and Intel's PCS for its TDX quotes
       - inference.phala.com
-  # Broker egress (Tinfoil allows one egress network per container): Gmail over IMAP
+  # Broker egress (Tinfoil allows one egress network per container): mail over IMAP
   # (read only), the Gmail API for approved cleanup, and Tinfoil's admin API, used
   # only to stop this instance after an hour without use (listed only with --idle).
   # The Google hosts stay listed without --google: /google/connect needs them to get the
@@ -34,11 +34,18 @@ networks:
       - imap.gmail.com
       - oauth2.googleapis.com
       - gmail.googleapis.com
+      # Mailboxes that aren't Gmail, connected in the app (broker/providers.py): their IMAP
+      # servers only, and Microsoft's sign-in service for Outlook. Discreto never sends mail.
+      - outlook.office365.com
+      - login.microsoftonline.com
+      - imap.mail.me.com
+      - imap.mail.yahoo.com
+      - imap.fastmail.com
       - api.tinfoil.sh
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:e41ddbe48c48a5c087661b98262bf656d558b47cc214ac22ac7e1e43a644e6d6"
+    image: "ghcr.io/pistol/discreto@sha256:40369f6c287cd1bf26fb8e6ac3eed20944adb594b3970b6a637b7ec831745100"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
     networks: [internal, mail]
     env:
@@ -73,7 +80,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:e41ddbe48c48a5c087661b98262bf656d558b47cc214ac22ac7e1e43a644e6d6"
+    image: "ghcr.io/pistol/discreto@sha256:40369f6c287cd1bf26fb8e6ac3eed20944adb594b3970b6a637b7ec831745100"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001"]
     networks: [internal, inference]
     env:
@@ -111,6 +118,8 @@ shim:
     - /.well-known/oauth-authorization-server
     # Gmail cleanup: Google sign-in page and its callback
     - /google/*
+    # Outlook: Microsoft sign-in's callback
+    - /microsoft/*
   origins:
     # the custom domain if one is set (web_domain), otherwise <owner>.github.io; never both
     - "https://discreto.valentin.pistol.net"

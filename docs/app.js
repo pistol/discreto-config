@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.102";
+const PAGE_VERSION = "0.0.103";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -57,7 +57,8 @@ const enc = new TextEncoder();
 // Read once, then taken out of the address so the code doesn't stay in history.
 const INVITE = inviteFromHash(location.hash);
 const GMAIL_BACK = /(?:^#|&)gmail=connected(?:&|$)/.test(location.hash);
-if (INVITE || GMAIL_BACK) history.replaceState(null, "", location.pathname + location.search);
+const MAIL_BACK = /(?:^#|&)mail=connected(?:&|$)/.test(location.hash);   // back from Microsoft sign-in
+if (INVITE || GMAIL_BACK || MAIL_BACK) history.replaceState(null, "", location.pathname + location.search);
 // Someone invited signs in with a passkey of their own: its token and data key, in memory.
 let memberKeys = null;
 let me = null; // /api/me: who is signed in, and whether their Gmail is connected
@@ -1150,7 +1151,10 @@ async function loadMe() {
   $("pause").hidden = member;
   $("import-box").hidden = member;
   $("people-tab").hidden = !canManagePeople();
-  if (GMAIL_BACK && !gmailToasted && me && me.gmail.connected) { gmailToasted = true; showToast(`Gmail connected: ${me.gmail.email}.`); }
+  if ((GMAIL_BACK || MAIL_BACK) && !gmailToasted && me && me.gmail.connected) {
+    gmailToasted = true;
+    showToast(`${mailName()} connected: ${me.gmail.email}.`);
+  }
   paintGetStarted();
 }
 
@@ -1167,19 +1171,20 @@ function paintGetStarted() {
   box.hidden = !show;
   $("suggestions").hidden = show;
   if (!show) return;
-  $("gs-gmail").hidden = !needsGmail;
+  const flowOpen = needsGmail && !$("gs-mailbox").hidden;
+  $("gs-gmail").hidden = !needsGmail || flowOpen;
   $("gs-flows").hidden = needsGmail;
   const name = (me.label || "").split(" ")[0];
   if (needsGmail) {
     $("gs-title").textContent = name ? `Welcome, ${name}` : "Welcome";
     $("gs-text").textContent = me.gmail.can_connect
-      ? "Connect your Gmail to get started. It takes a minute."
-      : "Gmail can't be connected yet: the person who shared Discreto still has to finish setting it up.";
+      ? "Connect your email to get started. It takes a minute."
+      : "Connect your email to get started. Gmail sign-in isn't set up here yet, but iCloud, Yahoo and Fastmail work.";
     $("gs-connect").disabled = !me.gmail.can_connect;
     return;
   }
   $("gs-title").textContent = "Let's set up your inbox";
-  $("gs-text").textContent = "Pick one, or do it all. Discreto suggests; nothing in your Gmail changes until you approve it.";
+  $("gs-text").textContent = "Pick one, or do it all. Discreto suggests; nothing in your mail changes until you approve it.";
   const done = flowsDone();
   const list = $("gs-list");
   list.replaceChildren();
@@ -1221,6 +1226,179 @@ $("gs-connect").addEventListener("click", async () => {
     b.disabled = false;
   }
 });
+
+// Another email: iCloud, Yahoo or Fastmail with an app password, Outlook with Microsoft sign-in.
+// The password goes to Discreto once, which checks it with the mail server and keeps it encrypted
+// in your own data; the page never stores it.
+
+function mailName() {
+  return me?.mailbox?.kind === "imap" ? (me.mailbox.name || "Your mail") : "Gmail";
+}
+
+let mailProviders = null;
+async function providerList() {
+  if (!mailProviders) mailProviders = (await api("/api/mailbox")).providers || [];
+  return mailProviders;
+}
+
+function mailboxFlow(box, onClose) {
+  box.hidden = false;
+  box.replaceChildren();
+  const close = () => { box.replaceChildren(); onClose?.(); };
+  const cancel = button("Cancel", close, "link");
+  if (me && me.mailbox && !me.mailbox.can_add) {
+    box.append(el("p", "Unlock storage first, so the password is saved encrypted.", "meta"), cancel);
+    return;
+  }
+  const form = el("form");
+  form.className = "mailbox-flow";
+  const email = el("input");
+  Object.assign(email, { type: "email", placeholder: "you@icloud.com", autocomplete: "email", required: true });
+  email.setAttribute("aria-label", "Email address");
+  const go = el("button", "Continue", "primary");
+  go.type = "submit";
+  const row = el("div", null, "row");
+  row.append(go, cancel);
+  form.append(el("p", "Which address should Discreto read?", "meta"), email, row);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    go.disabled = true;
+    try {
+      const got = await api("/api/mailbox/detect", { method: "POST", body: { email: email.value } });
+      showProvider(box, email.value.trim(), got, close);
+    } catch (err) { showToast(err.message); go.disabled = false; }
+  });
+  box.append(form);
+  email.focus();
+}
+
+async function showProvider(box, address, got, close) {
+  box.replaceChildren();
+  const cancel = button("Cancel", close, "link");
+  const list = await providerList().catch(() => []);
+  if (got.provider === "gmail") {
+    box.append(el("p", "That's a Gmail address, so it connects with Sign in with Google.", "meta"));
+    const row = el("div", null, "row");
+    if (me?.gmail?.can_connect) row.append(button("Connect Gmail", () => $("gs-connect").click(), "primary"));
+    else box.append(el("p", "Gmail sign-in isn't set up on this Discreto yet.", "meta"));
+    row.append(cancel);
+    box.append(row);
+    return;
+  }
+  if (got.unsupported) {
+    box.append(el("p", got.why, "meta"), cancel);
+    return;
+  }
+  const p = list.find((x) => x.id === got.provider);
+  if (!p) {
+    // A custom domain: Discreto doesn't look it up (that would tell someone the address), so ask.
+    box.append(el("p", `Who runs the mail for ${address}?`, "meta"));
+    const row = el("div", null, "row");
+    for (const x of list.filter((y) => !y.unsupported)) {
+      row.append(button(x.name, () => showProvider(box, address, { provider: x.id }, close)));
+    }
+    box.append(row, el("p", "Other providers can't be reached from Discreto's sealed server yet.", "meta"), cancel);
+    return;
+  }
+  box.append(el("strong", p.name));
+  if (p.note) box.append(el("p", p.note, "meta"));
+  if (p.auth === "microsoft") {
+    const row = el("div", null, "row");
+    if (!me?.mailbox?.microsoft) {
+      box.append(el("p", me?.role === "member"
+        ? "Outlook sign-in isn't set up on this Discreto yet. The person who shared it can turn it on in Settings."
+        : "Outlook sign-in needs your Microsoft app first: set it in Settings, under What's set up.", "meta"));
+      row.append(cancel);
+      box.append(row);
+      return;
+    }
+    const b = button("Sign in with Microsoft", async () => {
+      b.disabled = true;
+      try {
+        const { url } = await api("/api/microsoft/begin", { method: "POST", body: { email: address, origin: location.origin } });
+        // Only ever Microsoft's own sign-in page.
+        if (!/^https:\/\/login\.microsoftonline\.com\//.test(url)) throw new Error("Discreto sent an unexpected sign-in address");
+        location.href = url;
+      } catch (err) { showToast(`Couldn't start Microsoft sign-in: ${err.message}`); b.disabled = false; }
+    }, "primary");
+    row.append(b, cancel);
+    box.append(row);
+    return;
+  }
+  const steps = el("ol");
+  for (const s of p.steps || []) steps.append(el("li", s));
+  const form = el("form");
+  form.className = "mailbox-flow";
+  const pw = el("input");
+  Object.assign(pw, { type: "password", placeholder: "App password", autocomplete: "off", required: true });
+  pw.setAttribute("aria-label", `${p.name} app password`);
+  const go = el("button", "Connect", "primary");
+  go.type = "submit";
+  const row = el("div", null, "row");
+  row.append(go, cancel);
+  form.append(steps, pw, row, el("p", "Discreto signs in once to check it, then keeps it encrypted in your own data.", "meta"));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    go.disabled = true;
+    go.textContent = "Checking...";
+    try {
+      const out = await api("/api/mailbox/connect", { method: "POST", body: { email: address, provider: p.id, password: pw.value } });
+      pw.value = "";
+      showToast(`${p.name} connected: ${out.email}.`);
+      close();
+      await loadMe();
+      if (!$("tab-settings")?.hidden) loadSettings();
+    } catch (err) {
+      showToast(err.message);
+      go.disabled = false;
+      go.textContent = "Connect";
+    }
+  });
+  box.append(form);
+  pw.focus();
+}
+
+$("gs-other").addEventListener("click", () => {
+  $("gs-gmail").hidden = true;
+  mailboxFlow($("gs-mailbox"), () => { $("gs-mailbox").hidden = true; paintGetStarted(); });
+});
+
+// The owner's Microsoft app, which everyone here signs in to Outlook through.
+function microsoftRow(isSet) {
+  const box = el("div", null, "mailbox-flow");
+  box.hidden = true;
+  const open = button(isSet ? "Change" : "Set it", () => {
+    open.hidden = true;
+    box.hidden = false;
+    box.replaceChildren();
+    const redirect = `${String(ENCLAVE_URL).replace(/\/$/, "")}/microsoft/callback`;
+    const steps = el("ol");
+    for (const t of ["In the Microsoft Entra admin center, open App registrations and choose New registration.",
+      "Pick accounts in any organizational directory and personal Microsoft accounts.",
+      `Add a Web redirect URI: ${redirect}`,
+      "Under API permissions add IMAP.AccessAsUser.All (Office 365 Exchange Online), offline_access, openid and email.",
+      "Under Certificates & secrets make a client secret, then paste the IDs here."]) steps.append(el("li", t));
+    const id = el("input");
+    Object.assign(id, { type: "text", placeholder: "Application (client) ID", autocomplete: "off" });
+    const sec = el("input");
+    Object.assign(sec, { type: "password", placeholder: "Client secret value", autocomplete: "off" });
+    const save = button("Save", async () => {
+      save.disabled = true;
+      try {
+        await api("/api/settings/microsoft", { method: "PUT", body: { client_id: id.value, client_secret: sec.value } });
+        showToast("Outlook sign-in is set up.");
+        await loadMe();
+        loadSettings();
+      } catch (err) { showToast(err.message); save.disabled = false; }
+    }, "primary");
+    const row = el("div", null, "row");
+    row.append(save, button("Cancel", () => { box.hidden = true; open.hidden = false; }, "link"));
+    box.append(steps, id, sec, row);
+  }, "link");
+  const cell = el("div");
+  cell.append(open, box);
+  return checkRow(isSet, "Microsoft sign-in for Outlook", isSet ? "Set up" : "Not set up", cell);
+}
 
 // People (the owner): who can use Discreto, their roles, and the invites out
 
@@ -1345,7 +1523,7 @@ async function loadPeople() {
   list.replaceChildren();
   for (const o of owners) {
     list.append(personRow(o.you ? `${o.user} (you)` : o.user, [["Admin", "c-info"]],
-      o.gmail ? `Gmail: ${o.gmail}` : "Gmail not connected", []));
+      o.gmail ? `Mail: ${o.gmail}` : "Mail not connected", []));
   }
   for (const m of members) {
     const rm = button("Remove", () => {}, "link");
@@ -1367,7 +1545,7 @@ async function loadPeople() {
       actions.unshift(more);
     }
     const row = personRow(m.label || "Someone", chips,
-      `Joined ${since(m.created)} · ${m.gmail ? `Gmail: ${m.gmail}` : "Gmail not connected yet"}`, actions);
+      `Joined ${since(m.created)} · ${m.gmail ? `Mail: ${m.gmail}` : "Mail not connected yet"}`, actions);
     if (m.usage) {
       row.querySelector(".person-who").append(el("span", memberUsageLine(m.usage), "meta"));
       details = memberUsageDetails(m.usage);
@@ -1540,7 +1718,7 @@ function mailboxSection(box, refresh = false) {
   clearTimeout(mailboxPoll);
   api(`/api/me/mailbox${refresh ? "?refresh=1" : ""}`, { quiet: true }).then((m) => {
     box.replaceChildren(el("h3", "Your mailbox"));
-    if (m.status === "not connected") { box.append(el("p", "Connect Gmail to see your mailbox here.", "meta")); return; }
+    if (m.status === "not connected") { box.append(el("p", "Connect your email to see your mailbox here.", "meta")); return; }
     if (m.status === "measuring") {
       box.append(el("p", "Counting your mail. This takes up to a minute the first time.", "meta"));
       if (!$("tab-settings").hidden) mailboxPoll = setTimeout(() => mailboxSection(box), 5000);
@@ -1608,10 +1786,29 @@ async function loadSettings() {
   const setup = s.setup || {};
   const checks = el("ul", null, "checks");
   const gm = setup.gmail || {};
-  let connect = null;
-  if (!gm.connected && !owner) connect = button("Connect Gmail", () => $("gs-connect").click(), "primary");
-  checks.append(checkRow(gm.connected, "Gmail", gm.connected
-    ? `${gm.email || "Connected"} · ${gm.changes ? "can sort and tidy, with your approval" : "read only"} · via ${gm.via}` : "Not connected", connect));
+  const mb = setup.mailbox || {};
+  const mailBox = el("div", null, "mailbox-flow");
+  mailBox.hidden = true;
+  const mailActs = el("div", null, "row");
+  if (!gm.connected && !owner && me?.gmail?.can_connect) mailActs.append(button("Connect Gmail", () => $("gs-connect").click(), "primary"));
+  mailActs.append(button(gm.connected ? "Use another email" : "Connect email", () => {
+    mailActs.hidden = true;
+    mailboxFlow(mailBox, () => { mailBox.hidden = true; mailActs.hidden = false; });
+  }, gm.connected ? "link" : "primary"));
+  if (mb.saved) {
+    const off = button("Disconnect", () => {}, "link");
+    armTwoTaps(off, "Tap again to disconnect", async () => {
+      try { await api("/api/mailbox", { method: "DELETE" }); showToast(`${mb.name || "Mail"} disconnected.`); }
+      catch (err) { showToast(err.message); }
+      await loadMe();
+      loadSettings();
+    });
+    mailActs.append(off);
+  }
+  const mailCell = el("div");
+  mailCell.append(mailActs, mailBox);
+  checks.append(checkRow(gm.connected, mb.name || "Mail", gm.connected
+    ? `${gm.email || "Connected"} · ${gm.changes ? "can sort and tidy, with your approval" : "read only"} · via ${gm.via}` : "Not connected", mailCell));
   const storageOk = setup.storage === "unlocked";
   checks.append(checkRow(storageOk, "Encrypted storage",
     storageOk ? "Unlocked" : setup.storage === "locked" ? "Locked: unlock it to use Discreto" : setup.storage || "Unknown"));
@@ -1621,6 +1818,7 @@ async function loadSettings() {
     checks.append(checkRow(setup.start_key, "Start key for invited people", setup.start_key ? "Saved" : "Not set",
       button(setup.start_key ? "People" : "Set it", toPeople, "link")));
     checks.append(checkRow(setup.google_client, "Google sign-in for invited people", setup.google_client ? "Set up" : "Not set up"));
+    checks.append(microsoftRow(setup.microsoft_client));
   }
   body.append(section("What's set up", checks));
   if (owner) {
@@ -2473,8 +2671,19 @@ const STEP_TOOLS = {
   "web.search": ["Searched the web", "Search the web", "Searching the web"],
 };
 
+// A mailbox that isn't Gmail has folders, not labels: name the steps for it.
+const IMAP_STEPS = {
+  "gmail.count": ["Counted messages", "Count messages", "Counting messages"],
+  "gmail.archive": ["Archived mail", "Archive mail", "Archiving mail"],
+  "gmail.label": ["Moved mail to a folder", "Move mail to a folder", "Moving mail to a folder"],
+};
+function stepNames(tool) {
+  const imap = typeof me !== "undefined" && me?.mailbox?.kind === "imap";
+  return (imap && IMAP_STEPS[tool]) || STEP_TOOLS[tool];
+}
+
 function toolLine(e) {
-  const [done, todo] = STEP_TOOLS[e.tool] || [`Used ${e.tool}`, `Use ${e.tool}`];
+  const [done, todo] = stepNames(e.tool) || [`Used ${e.tool}`, `Use ${e.tool}`];
   if (e.status === "pending") return [`${todo}: waiting for your approval`, "wait"];
   if (e.status === "denied") return [`${todo}: not allowed`, "bad"];
   if (e.status === "error") return [`${todo}: failed`, "bad"];
@@ -2492,7 +2701,7 @@ function nowLine(now, status = "") {
     return now.text ? `Reading ${what} again, as text only` : `Reading ${what}`;
   }
   if (now?.kind === "tool") {
-    const doing = STEP_TOOLS[now.tool]?.[2] || `Using ${now.tool}`;
+    const doing = stepNames(now.tool)?.[2] || `Using ${now.tool}`;
     return now.n > 1 ? `${doing} ×${now.n}` : doing;
   }
   return status || "";

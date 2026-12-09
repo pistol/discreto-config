@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=48">
+  <link rel="stylesheet" href="styles.css?v=49">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -159,7 +159,9 @@
           <div id="gs-gmail" hidden>
             <button type="button" id="gs-connect" class="primary big">Connect Gmail</button>
             <p class="meta">Google may say the app isn't verified. It's the private app this Discreto signs in with: tap Advanced, then continue. Discreto asks to read your mail and manage your filters.</p>
+            <button type="button" id="gs-other" class="link">Use another email</button>
           </div>
+          <div id="gs-mailbox" class="mailbox-flow" hidden></div>
           <div id="gs-flows" hidden>
             <ul id="gs-list" class="gs-list"></ul>
             <button type="button" id="gs-all" class="primary">Do all of it</button>
@@ -289,6 +291,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=108"></script>
+  <script type="module" src="app.js?v=109"></script>
 </body>
 </html>
