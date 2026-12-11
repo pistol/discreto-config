@@ -35,9 +35,8 @@ networks:
       - oauth2.googleapis.com
       - gmail.googleapis.com
       # Mailboxes that aren't Gmail, connected in the app (broker/providers.py): their IMAP
-      # servers only, and Microsoft's sign-in service for Outlook. Discreto never sends mail.
-      - outlook.office365.com
-      - login.microsoftonline.com
+      # servers only. Discreto never sends mail. Outlook is turned off for now (providers.py,
+      # MICROSOFT_ENABLED): bringing it back adds outlook.office365.com and login.microsoftonline.com.
       - imap.mail.me.com
       - imap.mail.yahoo.com
       - imap.fastmail.com
@@ -45,7 +44,7 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:40369f6c287cd1bf26fb8e6ac3eed20944adb594b3970b6a637b7ec831745100"
+    image: "ghcr.io/pistol/discreto@sha256:db042204732c122e00b83d1a3fe2a7ac448c87d8f72d9f79519233f97ca1fb1a"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
     networks: [internal, mail]
     env:
@@ -80,7 +79,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:40369f6c287cd1bf26fb8e6ac3eed20944adb594b3970b6a637b7ec831745100"
+    image: "ghcr.io/pistol/discreto@sha256:db042204732c122e00b83d1a3fe2a7ac448c87d8f72d9f79519233f97ca1fb1a"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001"]
     networks: [internal, inference]
     env:
@@ -118,8 +117,6 @@ shim:
     - /.well-known/oauth-authorization-server
     # Gmail cleanup: Google sign-in page and its callback
     - /google/*
-    # Outlook: Microsoft sign-in's callback
-    - /microsoft/*
   origins:
     # the custom domain if one is set (web_domain), otherwise <owner>.github.io; never both
     - "https://discreto.valentin.pistol.net"

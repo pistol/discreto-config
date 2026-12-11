@@ -16,7 +16,7 @@ import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./sess
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.103";
+const PAGE_VERSION = "0.0.104";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1818,7 +1818,7 @@ async function loadSettings() {
     checks.append(checkRow(setup.start_key, "Start key for invited people", setup.start_key ? "Saved" : "Not set",
       button(setup.start_key ? "People" : "Set it", toPeople, "link")));
     checks.append(checkRow(setup.google_client, "Google sign-in for invited people", setup.google_client ? "Set up" : "Not set up"));
-    checks.append(microsoftRow(setup.microsoft_client));
+    if ("microsoft_client" in setup) checks.append(microsoftRow(setup.microsoft_client));
   }
   body.append(section("What's set up", checks));
   if (owner) {
