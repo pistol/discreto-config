@@ -13,10 +13,11 @@ import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeys
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
+import { tinfoilReachable, startRun, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=1";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.104";
+const PAGE_VERSION = "0.0.105";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -594,6 +595,7 @@ function showStopped() {
   $("start-btn").classList.toggle("pk", hasVault());
   for (const c of ["primary", "big"]) $("start-btn").classList.toggle(c, hasVault());
   $("stopped").hidden = false;
+  noteNetwork();
 }
 
 // Discreto stopped while this page was open: the same Start page as on a fresh visit.
@@ -648,7 +650,11 @@ $("start-form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   // Already running (it only looked stopped): carry on, with no new start. After Face ID,
   // so the check never uses up the tap Face ID needs.
-  if (await isUp(2000)) { location.reload(); return; }
+  if (await isUp(2000)) {
+    if (startSecrets) await resumeAfterStart(startSecrets);
+    else location.reload();
+    return;
+  }
   msg.textContent = "Asking GitHub to start Discreto...";
   let res;
   try {
@@ -699,7 +705,11 @@ $("start-form").addEventListener("submit", async (e) => {
   $("gh-token").value = "";
   $("gh-token").hidden = true;
   const t0 = Date.now();
-  while (Date.now() - t0 < 240000) {
+  // While it starts, a live check of this network: GitHub says when the Start run is done, and
+  // a no-cors probe says whether Tinfoil and Discreto's own host answer here at all. A VPN that
+  // drops them shows at once, instead of after 4 minutes of waiting.
+  let startedAt = 0;
+  for (let n = 0; Date.now() - t0 < 240000; n++) {
     await sleep(3000);
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.${warn}`;
     if (await isUp()) {
@@ -708,10 +718,44 @@ $("start-form").addEventListener("submit", async (e) => {
       await resumeAfterStart(startSecrets);
       return;
     }
+    if (!startedAt && n % 2 === 1) {
+      const run = await startRun(START_REPO, START_WORKFLOW, gh, t0);
+      if (run && !run.ok) {
+        msg.textContent = `GitHub's start of Discreto failed. Check the latest workflow run in ${START_REPO} on GitHub.`;
+        btn.disabled = false;
+        return;
+      }
+      if (run) startedAt = Date.now();
+    }
+    if (n % 3 === 2) {
+      const why = await diagnose(`${ENCLAVE_URL}/healthz`, { started: Boolean(startedAt), startedAt });
+      if (why) { msg.textContent = why; btn.disabled = false; watchReachable(); return; }
+    }
   }
-  msg.textContent = `Discreto isn't up after 4 minutes. Check the workflow runs in ${START_REPO} on GitHub.`;
+  msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
+    ? `Discreto isn't up after 4 minutes. Check the workflow runs in ${START_REPO} on GitHub.`
+    : NO_DISCRETO;
   btn.disabled = false;
+  watchReachable();
 });
+
+// After a network message: carry on by itself once Discreto answers here (VPN turned off),
+// with the keys already opened, so no second passkey.
+function watchReachable() {
+  clearInterval(stoppedPoll);
+  stoppedPoll = setInterval(async () => {
+    if ($("start-btn").disabled || !(await isUp())) return;
+    clearInterval(stoppedPoll);
+    stoppedPoll = null;
+    if (startSecrets) await resumeAfterStart(startSecrets);
+    else location.reload();
+  }, 5000);
+}
+
+// The Start page says at once when this network can't reach Tinfoil at all.
+async function noteNetwork() {
+  if (!(await tinfoilReachable()) && !$("stopped").hidden) $("stopped-msg").textContent = NO_TINFOIL;
+}
 
 let startSecrets = null;
 
@@ -983,6 +1027,7 @@ function showMemberStopped() {
     : `Discreto is stopped right now. ${SHARED_NOTE}`;
   $("member-start").hidden = !isMemberDevice();
   $("stopped").hidden = false;
+  noteNetwork();
   clearInterval(stoppedPoll);
   stoppedPoll = setInterval(async () => { if (await isUp()) location.reload(); }, 20000);
 }
@@ -1114,7 +1159,7 @@ $("member-start").addEventListener("click", async () => {
   }
   clearInterval(stoppedPoll);
   const t0 = Date.now();
-  while (Date.now() - t0 < 240000) {
+  for (let n = 0; Date.now() - t0 < 240000; n++) {
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.`;
     await sleep(3000);
     if (await isUp()) {
@@ -1124,8 +1169,12 @@ $("member-start").addEventListener("click", async () => {
       await memberFlow(false, keys);
       return;
     }
+    // No GitHub here to say when it's up, so this checks only that Tinfoil answers at all.
+    if (n % 3 === 2 && !(await tinfoilReachable())) { msg.textContent = NO_TINFOIL; b.disabled = false; return; }
   }
-  msg.textContent = `Discreto isn't up after 4 minutes. ${SHARED_NOTE}`;
+  msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
+    ? `Discreto isn't up after 4 minutes. ${SHARED_NOTE}`
+    : NO_DISCRETO;
   b.disabled = false;
 });
 $("login-member").addEventListener("click", () => showMemberLogin(false));
