@@ -17,7 +17,7 @@ import { tinfoilReachable, startRun, diagnose, probe, NO_TINFOIL, NO_DISCRETO } 
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.105";
+const PAGE_VERSION = "0.0.106";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -3872,37 +3872,209 @@ $("chat-input").addEventListener("keydown", (e) => {
 
 // Cards
 
+// Seconds a card's Archive or Delete waits before it reaches the mailbox, so a mistap costs nothing.
+const CARD_GRACE_S = 5;
+
+function cardFacts(pairs) {
+  const dl = el("dl", null, "facts");
+  for (const [k, v] of pairs) if (v) dl.append(el("dt", k), el("dd", v));
+  return dl;
+}
+
+// The next 8 AM that is at least a few hours off; next Monday's for "Next week".
+function snoozeTime(kind, date) {
+  const t = date ? new Date(`${date}T08:00`) : new Date();
+  if (!date) {
+    t.setHours(8, 0, 0, 0);
+    if (kind === "week") t.setDate(t.getDate() + (((8 - t.getDay()) % 7) || 7));
+    else t.setDate(t.getDate() + 1);
+  }
+  return t.getTime() / 1000;
+}
+
 async function loadCards() {
   const list = $("cards");
   const cards = await api("/api/cards");
   list.replaceChildren();
   const open = cards.filter((c) => c.status === "open");
   if (!open.length) list.append(el("li", "Nothing needs you right now.", "meta"));
-  for (const c of open) {
-    const li = el("li", null, "card");
-    const top = el("div", null, "card-top");
-    // Older cards said "Draft reply", but Discreto never drafts mail: the reply is yours to write.
-    if (c.action) top.append(chip(c.action === "Draft reply" ? "Reply" : c.action, "kind k-label"));
-    top.append(el("strong", c.title, "card-title"));
-    li.append(top, el("div", c.body), el("div", `From new mail · ${since(c.created)}`, "meta"));
-    const actions = el("div", null, "actions");
-    const set = (status, label) => async (ev) => {
-      for (const b of actions.querySelectorAll("button")) b.disabled = true;
-      ev.target.textContent = label;
-      try { await api(`/api/cards/${c.id}`, { method: "POST", body: { status } }); } catch (err) { showError("cards", err); }
-      loadCards().catch((err) => showError("cards", err));
+  for (const c of open) list.append(cardItem(c));
+}
+
+function cardItem(c) {
+  const li = el("li", null, "card");
+  const top = el("div", null, "card-top");
+  // Older cards said "Draft reply", but Discreto never drafts mail: the reply is yours to write.
+  if (c.action) top.append(chip(c.action === "Draft reply" ? "Reply" : c.action, "kind k-label"));
+  top.append(el("strong", c.title, "card-title"));
+  const from = c.sender_name || c.sender;
+  li.append(top, el("div", c.body), el("div", `${from ? `From ${from}` : "From new mail"} · ${since(c.created)}`, "meta"));
+  const actions = el("div", null, "actions");
+  const more = el("div", null, "actions card-more");
+  more.hidden = true;
+  const panel = el("div", null, "card-panel");
+  panel.hidden = true;
+  li.append(actions, more, panel);
+  const who = c.sender || "this sender";
+  const busy = (on) => { for (const b of li.querySelectorAll(".actions button")) b.disabled = on; };
+  const show = (...nodes) => { panel.replaceChildren(...nodes); panel.hidden = !nodes.length; };
+  const fail = (err) => { busy(false); show(el("p", `Couldn't do that: ${err.message}`, "error")); };
+  const gone = () => { actions.hidden = true; more.hidden = true; refreshBadges(); };
+
+  // A status change: handled, not useful, snoozed. Each says what happened, with an Undo.
+  const setStatus = async (body, words) => {
+    busy(true);
+    try {
+      const out = await api(`/api/cards/${c.id}`, { method: "POST", body });
+      gone();
+      const undo = button("Undo", async () => {
+        undo.disabled = true;
+        try { await api(`/api/cards/${c.id}`, { method: "POST", body: { status: "open" } }); } catch (err) { showError("cards", err); }
+        loadCards().catch((err) => showError("cards", err));
+      });
+      const p = el("p", typeof words === "function" ? words(out) : words);
+      show(p, el("div", null, "actions")); panel.lastChild.append(undo);
+    } catch (err) { fail(err); }
+  };
+
+  // Archive or Delete, after a few seconds to change your mind.
+  const act = (action) => () => {
+    busy(true);
+    let left = CARD_GRACE_S, stopped = false;
+    const verb = action === "archive" ? "Archiving" : "Deleting";
+    const line = el("p", `${verb} in ${left}...`);
+    const stop = button("Undo", () => { stopped = true; clearInterval(tick); busy(false); show(); });
+    show(line, el("div", null, "actions")); panel.lastChild.append(stop);
+    const tick = setInterval(async () => {
+      if (stopped) return;
+      if (--left > 0) { line.textContent = `${verb} in ${left}...`; return; }
+      clearInterval(tick);
+      stop.disabled = true;
+      line.textContent = `${verb}...`;
+      let out;
+      try { out = await api(`/api/cards/${c.id}/act`, { method: "POST", body: { action } }); } catch (err) { fail(err); return; }
+      if (out.status === "gone") { gone(); show(el("p", out.message)); return; }
+      if (out.status !== "ok") { fail(new Error(out.message || "the mailbox refused")); return; }
+      gone();
+      afterAct(action, out);
+    }, 1000);
+  };
+
+  // Done: an Undo, and an offer to do the same for all mail like it, shown as a filter to approve.
+  const afterAct = (action, out) => {
+    const done = action === "archive" ? "Archived." : "Moved to Trash. It stays there 30 days.";
+    const undo = button("Undo", async () => {
+      undo.disabled = true;
+      try {
+        await api(`/api/cards/${c.id}/undo`, { method: "POST", body: { approval_id: out.approval_id } });
+        loadCards().catch((err) => showError("cards", err));
+        refreshBadges();
+      } catch (err) { undo.disabled = false; showError("cards", err); }
+    });
+    const row = el("div", null, "actions");
+    row.append(undo);
+    const nodes = [el("p", done), row];
+    if (out.sender) {
+      const verb = action === "archive" ? "Archive" : "Delete";
+      nodes.push(el("p", `${verb} all mail from ${out.sender} too?`, "meta"));
+      const offer = el("div", null, "actions");
+      offer.append(button("Show filter", () => similar(action, "sender"), "primary"));
+      if (out.domain) offer.append(button(`Everyone at ${out.domain}`, () => similar(action, "domain")));
+      nodes.push(offer);
+    }
+    show(...nodes);
+  };
+
+  // The filter Discreto would make and the older mail it would move. Nothing happens before you approve.
+  const similar = async (action, scope) => {
+    show(el("p", "Checking which mail it would match...", "meta"));
+    let p;
+    try { p = await api(`/api/cards/${c.id}/similar`, { method: "POST", body: { action, scope } }); } catch (err) { show(el("p", `Couldn't make a filter: ${err.message}`, "error")); return; }
+    const f = p.filter, s = p.sweep;
+    const older = s.error ? `Couldn't count: ${s.error}` : s.count ? `${plural(s.count, "email")} already in your mail` : "None";
+    const nodes = [el("p", `A filter for mail from ${p.who}`, "card-panel-h")];
+    nodes.push(cardFacts([["Matches", f.matches], ["Does", f.does], ["Also moves", older]]));
+    if (f.error) nodes.push(el("p", f.error, "meta"));
+    const row = el("div", null, "actions");
+    const decide = async (id, approve) => api(`/api/approvals/${id}`, { method: "POST", body: { approve } });
+    const go = (withSweep) => async () => {
+      for (const b of row.querySelectorAll("button")) b.disabled = true;
+      try {
+        if (f.approval_id) await decide(f.approval_id, true);
+        if (s.approval_id) await decide(s.approval_id, withSweep);
+        const what = [f.approval_id && "Filter made", withSweep && s.approval_id && `${plural(s.count, "older email")} moved`].filter(Boolean).join(", ");
+        show(el("p", `${what}. Undo any of it in History.`));
+      } catch (err) { show(el("p", `Couldn't finish: ${err.message}. See Approvals.`, "error")); }
       refreshBadges();
     };
-    const handled = button("Handled", set("done", "Marked handled"), "primary");
+    if (f.approval_id && s.approval_id) row.append(button("Approve filter and older mail", go(true), "primary"), button("Filter only", go(false)));
+    else if (f.approval_id) row.append(button("Approve filter", go(false), "primary"));
+    else if (s.approval_id) row.append(button("Move older mail", go(true), "primary"));
+    row.append(button("Cancel", async () => {
+      try { await api(`/api/cards/${c.id}/similar/cancel`, { method: "POST" }); } catch (err) { showError("cards", err); }
+      show(); refreshBadges();
+    }));
+    nodes.push(row);
+    show(...nodes);
+  };
+
+  // Unsubscribe opens the sender's own page in your browser, or an email in your mail app.
+  const unsubscribe = () => {
+    const u = c.unsubscribe;
+    const nodes = [];
+    const row = el("div", null, "actions");
+    if (u.https && u.https.startsWith("https:")) {
+      const a = el("a", `Open ${u.host}`, "button");
+      a.href = u.https; a.target = "_blank"; a.rel = "noopener noreferrer";
+      row.append(a);
+      nodes.push(el("p", `Opens ${who}'s unsubscribe page at ${u.host} in your browser. Discreto doesn't visit it.`, "meta"));
+    } else if (u.mailto) {
+      const a = el("a", "Write the email", "button");
+      a.href = `mailto:${u.mailto}?subject=${encodeURIComponent(u.subject || "unsubscribe")}`;
+      row.append(a);
+      nodes.push(el("p", `Opens your mail app with an email to ${u.mailto}. You send it; Discreto never sends mail.`, "meta"));
+    }
+    if (c.sender) row.append(button("Also delete their mail", () => similar("trash", "sender")));
+    nodes.push(row);
+    show(...nodes);
+  };
+
+  const snooze = () => {
+    const row = el("div", null, "actions");
+    const pick = el("input");
+    pick.type = "date";
+    pick.min = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    pick.setAttribute("aria-label", "Snooze until");
+    const at = (t) => setStatus({ status: "snoozed", until: t }, (out) => `Snoozed until ${new Date(out.until * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`);
+    pick.addEventListener("change", () => { if (pick.value) at(snoozeTime("date", pick.value)); });
+    row.append(button("Tomorrow", () => at(snoozeTime("day"))), button("Next week", () => at(snoozeTime("week"))), pick);
+    show(el("p", "Bring it back:", "meta"), row);
+  };
+
+  if (c.can_act) {
+    const arch = button("Archive", act("archive"), "primary");
+    arch.title = "Archive this email in your mailbox. You get a few seconds to undo, and Undo after that.";
+    const del = button("Delete", act("trash"));
+    del.title = "Move this email to Trash, where it stays 30 days.";
+    actions.append(arch, del);
+  } else {
+    const handled = button("Handled", () => setStatus({ status: "done" }, "Cleared."), "primary");
     handled.title = "You've dealt with it. The card goes away.";
-    const hide = button("Hide", set("dismissed", "Hidden"));
-    hide.title = "Clear it without doing anything.";
-    const nope = button("Not useful", set("not_useful", "Noted"));
-    nope.title = "Discreto remembers this and learns to skip mail like it.";
-    actions.append(handled, hide, nope);
-    li.append(actions);
-    list.append(li);
+    actions.append(handled);
   }
+  const talk = button("Discuss", () => startChat({ id: `card:${c.id}`, text: c.title }));
+  talk.title = "Ask about this email, or have Discreto draft a reply for you to send.";
+  const toggle = button("More", () => { more.hidden = !more.hidden; toggle.setAttribute("aria-expanded", String(!more.hidden)); });
+  toggle.setAttribute("aria-expanded", "false");
+  actions.append(talk, toggle);
+  more.append(button("Snooze", snooze));
+  if (c.unsubscribe) more.append(button("Unsubscribe", unsubscribe));
+  const nope = button("Not useful", () => setStatus({ status: "not_useful" }, (out) => out.muted
+    ? `Noted. No more cards like this from ${out.muted}.` : "Noted. Discreto learns to skip mail like this."));
+  nope.title = "Discreto stops making cards like this one. Delete the note in Memory to undo it later.";
+  more.append(nope);
+  if (c.can_act) more.append(button("Clear card", () => setStatus({ status: "done" }, "Cleared. The email stays where it is.")));
+  return li;
 }
 
 $("triage").addEventListener("click", async () => {

@@ -745,3 +745,13 @@ body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 .file-x { width: 24px; height: 24px; padding: 0; }
 .file-x .ico { width: 14px; height: 14px; margin: 0; }
 #tab-chat.drop .composer { outline: 2px dashed var(--accent); outline-offset: 4px; }
+
+/* Inbox card buttons: More row, and the panel that shows undo, a filter to approve, snooze times. */
+.card-more { margin-top: 4px; }
+.card-panel { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: hsl(0 0% 50% / .08); font-size: 14px; }
+.card-panel p { margin: 0 0 6px; }
+.card-panel p.error { color: var(--bad); }
+.card-panel-h { font-weight: 600; }
+.card-panel dl.facts { margin: 0 0 6px; }
+.card-panel input[type="date"] { padding: 6px 8px; }
+a.button { display: inline-block; text-decoration: none; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
