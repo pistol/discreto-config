@@ -13,11 +13,11 @@ import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeys
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
-import { tinfoilReachable, startRun, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=1";
+import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.106";
+const PAGE_VERSION = "0.0.107";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -655,6 +655,13 @@ $("start-form").addEventListener("submit", async (e) => {
     else location.reload();
     return;
   }
+  // Already starting (an earlier tap, a timed start, an update): wait on that run instead of
+  // asking GitHub for another one.
+  const busy = await activeStart(START_REPO, START_WORKFLOW, gh);
+  startTapAt = Date.now();
+  if (busy) {
+    msg.textContent = `Discreto is already starting (${Math.max(0, Math.round((Date.now() - busy) / 1000))}s so far). Waiting for it...`;
+  } else {
   msg.textContent = "Asking GitHub to start Discreto...";
   let res;
   try {
@@ -682,6 +689,7 @@ $("start-form").addEventListener("submit", async (e) => {
     btn.disabled = false;
     return;
   }
+  }
   let warn = "";
   if (hasVault()) {
     githubMem = gh;
@@ -704,7 +712,7 @@ $("start-form").addEventListener("submit", async (e) => {
   }
   $("gh-token").value = "";
   $("gh-token").hidden = true;
-  const t0 = Date.now();
+  const t0 = busy || Date.now();
   // While it starts, a live check of this network: GitHub says when the Start run is done, and
   // a no-cors probe says whether Tinfoil and Discreto's own host answer here at all. A VPN that
   // drops them shows at once, instead of after 4 minutes of waiting.
@@ -758,6 +766,15 @@ async function noteNetwork() {
 }
 
 let startSecrets = null;
+let startTapAt = 0;   // when this page's Start was tapped, to count how long starts take
+
+// Once signed in after a Start from this page: one more start in Settings, with how long it took.
+function noteStartTime() {
+  if (!startTapAt || !token) return;
+  const ms = Date.now() - startTapAt;
+  startTapAt = 0;
+  api("/api/usage/start", { method: "POST", body: { ms }, quiet: true }).catch(() => {});
+}
 
 // After a Touch ID start: verify the new enclave, then sign in and unlock storage
 // with the keys already opened, so no second Touch ID is needed.
@@ -766,7 +783,7 @@ async function resumeAfterStart(secrets) {
   if (!(await verify())) return;
   if (secrets.token) token = secrets.token;
   storageKeyMem = secrets.storageKey || storageKeyMem;
-  if (token) { await start(); return; }
+  if (token) { await start(); noteStartTime(); return; }
   showLogin();
 }
 
@@ -1910,6 +1927,12 @@ async function loadSettings() {
     stat(fmtNum(tot.scanned || 0), "emails triaged"));
   if (tot.cost_usd) row.append(stat(`$${tot.cost_usd.toFixed(2)}`, "model cost"));
   useBox.append(row);
+  const act = activityStats(u.counts || {});
+  if (act.length) {
+    const arow = el("div", null, "stat-row");
+    arow.append(...act.map(([n, label]) => stat(n, label)));
+    useBox.append(el("strong", "Activity, last 30 days", "sub"), arow);
+  }
   if ((u.days || []).some((d) => d.calls)) {
     useBox.append(el("strong", "Tokens per day, last 30 days", "sub"),
       bars(u.days, (d) => d.tokens, (d) => fmtDay(d.day), (d) => `${fmtDay(d.day)}: ${fmtNum(d.calls)} calls, ${fmtTokens(d.tokens)} tokens`));
@@ -1935,6 +1958,23 @@ async function loadSettings() {
   if (s.volume) storeFacts.push(["Encrypted volume", `${fmtBytes(s.volume.used_bytes)} used of ${fmtBytes(s.volume.total_bytes)}`]);
   body.append(section("Storage", factsList(storeFacts)));
 
+}
+
+// Settings' activity counts (account.count): kept on the volume, so restarts don't reset them.
+function activityStats(c) {
+  const sum = (o) => Object.values(o || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+  const runs = c.runs || {};
+  const out = [];
+  const replies = (runs.chat || 0) + (runs.incognito || 0);
+  if (replies) out.push([fmtNum(replies), replies === 1 ? "reply" : "replies"]);
+  if (c.chats) out.push([fmtNum(c.chats), c.chats === 1 ? "new chat" : "new chats"]);
+  if (runs.triage) out.push([fmtNum(runs.triage), runs.triage === 1 ? "inbox check" : "inbox checks"]);
+  const cards = sum(c.cards);
+  if (cards) out.push([fmtNum(cards), cards === 1 ? "card action" : "card actions"]);
+  if (c.starts) out.push([fmtNum(c.starts), c.starts === 1 ? `start, ${c.start_avg_s}s` : `starts, ${c.start_avg_s}s average`]);
+  const errs = sum(c.errors);
+  if (errs) out.push([fmtNum(errs), errs === 1 ? "failed run" : "failed runs"]);
+  return out;
 }
 
 $("settings-btn").addEventListener("click", () => showTab("settings"));

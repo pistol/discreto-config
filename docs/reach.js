@@ -47,6 +47,24 @@ export async function startRun(repo, workflow, token, since, { fetchFn = fetch }
   }
 }
 
+// A start or update GitHub is running now (queued or in progress): when it began, in ms, or 0.
+// Start waits on it instead of asking for another, so a second tap doesn't fire a second run.
+export async function activeStart(repo, workflow, token, { fetchFn = fetch, now = Date.now() } = {}) {
+  try {
+    const r = await fetchFn(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=10`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }, cache: "no-store",
+    });
+    if (!r.ok) return 0;
+    const live = ((await r.json()).workflow_runs || []).filter((x) =>
+      ["queued", "in_progress", "waiting", "pending", "requested"].includes(x.status) &&
+      /deploy|update/i.test(x.display_title || x.name || "") &&
+      now - Date.parse(x.created_at) < 15 * 60 * 1000);
+    return live.length ? Math.min(...live.map((x) => Date.parse(x.created_at))) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // What the page says when Discreto's health check isn't answering. healthUrl is Discreto's own
 // /healthz: reaching it no-cors means the host answers this network (it may still be starting).
 // started: true once GitHub says the Start run succeeded, at startedAt (ms).
