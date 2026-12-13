@@ -18,7 +18,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.114";
+const PAGE_VERSION = "0.0.115";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -428,6 +428,7 @@ async function start() {
     if (memberKeys) await api("/api/me/unlock", { method: "POST", body: { key: memberKeys.dataKey } });
     // Opens the session first, then checks it works.
     await api("/api/cards");
+    markStart("signin");
     if (!tele.loaded) { tele.loaded = true; teleLoad(performance.now()); }
   } catch (err) {
     // The sign-in box may be hidden (a saved token): show it, without asking for Face ID again.
@@ -445,8 +446,10 @@ async function start() {
   // Unlock first: until then the enclave answers from an empty in-memory
   // database, so a tab loaded earlier shows nothing.
   await checkStorage();
+  markStart("unlock");
   await loadMe();
   showTab(tabFromHash());
+  markStart("load");
   syncApp();
   if (memberKeys) keepMemberKeys();
   else { offerPasskey(); offerGithub(); saveVault(); }
@@ -651,6 +654,7 @@ $("start-form").addEventListener("submit", async (e) => {
   const msg = $("stopped-msg");
   const btn = $("start-btn");
   if (btn.disabled) return; // a second tap while the first one runs
+  startMarks = { tap: Date.now() };
   let gh = ghSaved() || githubMem || $("gh-token").value.trim();
   // One Touch ID here opens every key: the GitHub token to start Discreto, then the
   // access token and storage key to sign in and unlock once it's up.
@@ -670,17 +674,18 @@ $("start-form").addEventListener("submit", async (e) => {
   }
   if (!gh) { msg.textContent = "Enter a GitHub token first."; return; }
   btn.disabled = true;
+  markStart("keys");
   // Already running (it only looked stopped): carry on, with no new start. After Face ID,
-  // so the check never uses up the tap Face ID needs.
-  if (await isUp(2000)) {
+  // so the check never uses up the tap Face ID needs. Already starting (an earlier tap, a
+  // timed start, an update): wait on that run instead of asking GitHub for another one.
+  // Both questions at once, so a stopped Discreto doesn't cost a wait before GitHub is asked.
+  const [up, busy] = await Promise.all([isUp(2000), activeStart(START_REPO, START_WORKFLOW, gh)]);
+  if (up) {
     if (startSecrets) await resumeAfterStart(startSecrets);
     else location.reload();
     return;
   }
-  // Already starting (an earlier tap, a timed start, an update): wait on that run instead of
-  // asking GitHub for another one.
-  const busy = await activeStart(START_REPO, START_WORKFLOW, gh);
-  startTapAt = Date.now();
+  startTapAt = startMarks.tap;
   if (busy) {
     msg.textContent = `Discreto is already starting (${Math.max(0, Math.round((Date.now() - busy) / 1000))}s so far). Waiting for it...`;
   } else {
@@ -734,21 +739,25 @@ $("start-form").addEventListener("submit", async (e) => {
   }
   $("gh-token").value = "";
   $("gh-token").hidden = true;
+  markStart("github");
   const t0 = busy || Date.now();
   // While it starts, a live check of this network: GitHub says when the Start run is done, and
   // a no-cors probe says whether Tinfoil and Discreto's own host answer here at all. A VPN that
   // drops them shows at once, instead of after 4 minutes of waiting.
   let startedAt = 0;
   for (let n = 0; Date.now() - t0 < 240000; n++) {
-    await sleep(3000);
+    // Tinfoil never has it up in under about 50 s (measured Dec 2026), so look every 3 s
+    // until then and every second after, to notice it as soon as it answers.
+    await sleep(Date.now() - t0 < 45000 ? 3000 : 1000);
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.${warn}`;
-    if (await isUp()) {
+    if (await isUp(2500)) {
+      markStart("boot");
       // Without saved keys there's nothing to carry over, so reload as before.
       if (!startSecrets) { location.reload(); return; }
       await resumeAfterStart(startSecrets);
       return;
     }
-    if (!startedAt && n % 2 === 1) {
+    if (!startedAt && n % 2 === 1 && Date.now() - t0 < 45000 || !startedAt && n % 6 === 5) {
       const run = await startRun(START_REPO, START_WORKFLOW, gh, t0);
       if (run && !run.ok) {
         msg.textContent = `GitHub's start of Discreto failed. Check the latest workflow run in ${START_REPO} on GitHub.`;
@@ -757,7 +766,7 @@ $("start-form").addEventListener("submit", async (e) => {
       }
       if (run) startedAt = Date.now();
     }
-    if (n % 3 === 2) {
+    if (Date.now() - t0 < 45000 ? n % 3 === 2 : n % 9 === 8) {
       const why = await diagnose(`${ENCLAVE_URL}/healthz`, { started: Boolean(startedAt), startedAt });
       if (why) { msg.textContent = why; btn.disabled = false; watchReachable(); return; }
     }
@@ -789,13 +798,34 @@ async function noteNetwork() {
 
 let startSecrets = null;
 let startTapAt = 0;   // when this page's Start was tapped, to count how long starts take
+// When each step of a Start from this page ended (ms since epoch), from the tap on:
+// keys (Face ID), github (the start asked for), boot (Discreto answers), check (verified),
+// signin, unlock (storage open) and load (the app shown).
+let startMarks = null;
+const START_STEPS = ["keys", "github", "boot", "check", "signin", "unlock", "load"];
+function markStart(step) { if (startMarks && !startMarks[step]) startMarks[step] = Date.now(); }
 
-// Once signed in after a Start from this page: one more start in Settings, with how long it took.
+// How long each step took: from the step before it that was marked.
+function startPhases(marks) {
+  const out = {};
+  let prev = marks.tap;
+  for (const s of START_STEPS) {
+    if (!marks[s]) continue;
+    out[s] = Math.max(0, marks[s] - prev);
+    prev = marks[s];
+  }
+  return out;
+}
+
+// Once signed in after a Start from this page: one more start in Settings, with how long it
+// took and how long each step took.
 function noteStartTime() {
   if (!startTapAt || !token) return;
   const ms = Date.now() - startTapAt;
   startTapAt = 0;
-  api("/api/usage/start", { method: "POST", body: { ms }, quiet: true }).catch(() => {});
+  const phases = startMarks ? startPhases(startMarks) : undefined;
+  startMarks = null;
+  api("/api/usage/start", { method: "POST", body: { ms, phases }, quiet: true }).catch(() => {});
 }
 
 // After a Touch ID start: verify the new enclave, then sign in and unlock storage
@@ -803,6 +833,7 @@ function noteStartTime() {
 async function resumeAfterStart(secrets) {
   $("stopped").hidden = true;
   if (!(await verify())) return;
+  markStart("check");
   if (secrets.token) token = secrets.token;
   storageKeyMem = secrets.storageKey || storageKeyMem;
   if (token) { await start(); noteStartTime(); return; }
@@ -1971,6 +2002,14 @@ async function loadSettings() {
       t.append(r);
     }
     useBox.append(t);
+  }
+  const last = u.last_start;
+  if (last?.ms) {
+    const names = { keys: "Face ID", github: "GitHub", boot: "Tinfoil starting it", check: "checking it",
+      signin: "signing in", unlock: "unlocking storage", load: "loading" };
+    const parts = START_STEPS.filter((k) => last.phases?.[k] != null)
+      .map((k) => `${names[k]} ${(last.phases[k] / 1000).toFixed(1)}s`);
+    useBox.append(el("p", `Last start took ${Math.round(last.ms / 1000)}s${parts.length ? `: ${parts.join(", ")}` : ""}.`, "meta"));
   }
   useBox.append(el("p", u.since ? `Counted since ${fmtDay(u.since)}. Only totals are kept, never what was said.` : "Counting starts with this version. Only totals are kept, never what was said.", "meta"));
   body.append(section("Model use", useBox));
