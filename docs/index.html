@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=54">
+  <link rel="stylesheet" href="styles.css?v=55">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -199,6 +199,7 @@
           <p id="voice-said" class="voice-said"></p>
           <p id="voice-timing" class="voice-timing"></p>
           <button type="button" id="voice-talk" class="voice-talk" aria-label="Hold to talk"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button type="button" id="voice-stop" class="voice-stop" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg> Stop</button>
           <p id="voice-note" class="voice-note">What you say goes into this chat, and the chat's model answers, with your mail. Its reply is spoken. Press to cut in.</p>
         </div>
         <form id="chat-form" class="composer">
@@ -319,6 +320,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=117"></script>
+  <script type="module" src="app.js?v=118"></script>
 </body>
 </html>

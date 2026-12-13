@@ -18,7 +18,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=3";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.111";
+const PAGE_VERSION = "0.0.112";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -3092,7 +3092,7 @@ function dropTurn(turn) {
   saveChat();
 }
 
-async function sendChat(message, files = takeAttachments()) {
+async function sendChat(message, files = takeAttachments(), { spoken = false } = {}) {
   addMessage("user", message, { files });
   const sent = files.map(({ name, type, data }) => ({ name, type, data }));
   paintPersona(); // picked before the first message, fixed after it
@@ -3112,8 +3112,8 @@ async function sendChat(message, files = takeAttachments()) {
   let resumed = false;
   try {
     const body = incog
-      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId, attachments: sent }
-      : { message, chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, attachments: sent };
+      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId, attachments: sent, ...(spoken ? { spoken } : {}) }
+      : { message, ...(spoken ? { spoken } : {}), chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, attachments: sent };
     const out = await api("/api/chat", { method: "POST", body });
     unfollow();
     pendingMsg.remove();
@@ -3836,7 +3836,7 @@ async function voiceSend(body, signal, path = "/api/voice/turn") {
 // and memory), and the reply is spoken. A reply still on its way there comes first.
 async function voiceAskChat(text) {
   if (turnBusy) { showToast("A chat reply is still on its way. Talk again when it's done."); return null; }
-  return sendChat(text, []);
+  return sendChat(text, [], { spoken: true });
 }
 
 function voiceChatMode() { return $("voice-chatmode").checked; }
@@ -3859,6 +3859,7 @@ function voiceWords(state) {
 
 function voiceState(state) {
   $("voice-panel").dataset.state = state;
+  $("voice-stop").hidden = !(state === "speaking" || state === "sending");
   $("voice-status").textContent = voiceWords(state);
   $("voice-talk").setAttribute("aria-label", state === "listening" ? "Send" : state === "speaking" ? "Interrupt and talk" : "Hold to talk");
 }
@@ -3935,6 +3936,9 @@ $("voice-chatmode").addEventListener("change", (e) => {
   paintVoiceModes();
 });
 $("voice-tochat").addEventListener("click", voiceToChat);
+// Stop: cuts the spoken reply off at once and doesn't listen again until you tap the mic. In
+// Use this chat, a reply still being written lands in the chat as text, unspoken.
+$("voice-stop").addEventListener("click", () => voice?.interrupt());
 
 $("voice-barge").checked = localStorage.getItem(VOICE_BARGE_KEY) !== "0";
 $("voice-barge").addEventListener("change", (e) => {

@@ -789,3 +789,5 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 .voice-modes { width: 100%; justify-content: center; }
 .voice-chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--link); font: inherit; font-size: 14px; }
 .voice-chip[aria-expanded="true"] { background: var(--line); }
+.voice-stop { display: inline-flex; align-items: center; gap: 6px; padding: 10px 22px; border: 0; border-radius: 999px; background: var(--bad); color: #fff; font: inherit; font-size: 16px; font-weight: 600; }
+.voice-stop .ico { width: 18px; height: 18px; fill: currentColor; stroke: none; }
