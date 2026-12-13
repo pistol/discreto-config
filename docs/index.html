@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=53">
+  <link rel="stylesheet" href="styles.css?v=54">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -180,14 +180,14 @@
           <div class="voice-top">
             <span id="voice-status" class="voice-status" aria-live="polite">Hold to talk</span>
             <span class="grow"></span>
-            <button type="button" id="voice-models-btn" class="link voice-models-btn" aria-expanded="false" aria-controls="voice-models">Models</button>
             <label class="voice-opt"><input type="checkbox" id="voice-barge" checked> Stop when I talk</label>
             <button type="button" id="voice-close" class="icon-btn" title="Close voice" aria-label="Close voice"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
           </div>
           <div class="voice-modes">
-            <label class="voice-opt" title="After each reply it listens again; a pause sends"><input type="checkbox" id="voice-convo"> Conversation</label>
-            <label class="voice-opt" title="Your words go into this chat and its model answers, with your mail"><input type="checkbox" id="voice-chatmode"> Use this chat</label>
-            <button type="button" id="voice-tochat" class="link voice-tochat" hidden>Send to chat</button>
+            <label class="voice-opt" title="After each reply it listens again; a pause sends"><input type="checkbox" id="voice-convo" checked> Conversation</label>
+            <label class="voice-opt" title="Your words go into this chat and its model answers, with your mail"><input type="checkbox" id="voice-chatmode" checked> Use this chat</label>
+            <button type="button" id="voice-models-btn" class="voice-chip" aria-expanded="false" aria-controls="voice-models">Models</button>
+            <button type="button" id="voice-tochat" class="voice-chip" hidden>Send to chat</button>
           </div>
           <div id="voice-models" class="voice-models" hidden>
             <label>Hearing <select id="voice-stt"></select></label>
@@ -199,7 +199,7 @@
           <p id="voice-said" class="voice-said"></p>
           <p id="voice-timing" class="voice-timing"></p>
           <button type="button" id="voice-talk" class="voice-talk" aria-label="Hold to talk"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
-          <p id="voice-note" class="voice-note">Hold to talk, or tap and talk. Press again to cut in. This voice can't read your mail, and nothing is saved.</p>
+          <p id="voice-note" class="voice-note">What you say goes into this chat, and the chat's model answers, with your mail. Its reply is spoken. Press to cut in.</p>
         </div>
         <form id="chat-form" class="composer">
           <div id="queue-row" class="queue-row" aria-live="polite" hidden></div>
@@ -319,6 +319,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=116"></script>
+  <script type="module" src="app.js?v=117"></script>
 </body>
 </html>

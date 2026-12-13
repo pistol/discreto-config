@@ -18,7 +18,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=3";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.110";
+const PAGE_VERSION = "0.0.111";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -471,6 +471,26 @@ function duration(s) {
   return h ? `${h}h ${m}m` : m ? `${m}m` : `${s}s`;
 }
 
+// Discreto was updated while this page stayed open (or the browser kept an older copy): load
+// the new page once. If the reload still brings the old one (GitHub Pages can serve it for up
+// to 10 minutes), say so instead of reloading again.
+const PAGE_RELOAD_KEY = "discreto.pageReloadFor";
+function newer(a, b) {
+  const p = (x) => String(x || "").replace(/^v/, "").split(".").map(Number);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+function checkPageVersion(server) {
+  if (!server || !newer(server, PAGE_VERSION)) { sessionStorage.removeItem(PAGE_RELOAD_KEY); return; }
+  if (sessionStorage.getItem(PAGE_RELOAD_KEY) !== server) {
+    sessionStorage.setItem(PAGE_RELOAD_KEY, server);
+    location.reload();
+    return;
+  }
+  showToast(`Discreto is on v${server} but this page is v${PAGE_VERSION}. Reload in a minute to get the new page.`);
+}
+
 async function loadHeader() {
   const parts = [];
   runInfo = {};
@@ -478,6 +498,7 @@ async function loadHeader() {
     const v = await api("/api/version");
     runInfo.version = v.version;
     runInfo.started = v.started;
+    checkPageVersion(v.version);
     parts.push(`Discreto v${v.version}`, `running since ${since(v.started)}`);
   } catch {}
   try {
@@ -3873,6 +3894,7 @@ async function openVoice() {
   try {
     await ensureSession();
     await voice.open();
+    if ($("voice-convo").checked) voice.listen();   // a conversation starts listening right away
   } catch (err) {
     showToast(err.signedOut ? "Sign in first to talk to Discreto." : err.message);
     closeVoice();
@@ -3902,12 +3924,12 @@ function voiceToChat() {
   box.focus();
 }
 
-$("voice-convo").checked = localStorage.getItem(VOICE_CONVO_KEY) === "1";
+$("voice-convo").checked = localStorage.getItem(VOICE_CONVO_KEY) !== "0";
 $("voice-convo").addEventListener("change", (e) => {
   localStorage.setItem(VOICE_CONVO_KEY, e.target.checked ? "1" : "0");
   if (voice) { voiceState(voice.state); if (e.target.checked) voice.listen(); }
 });
-$("voice-chatmode").checked = localStorage.getItem(VOICE_CHAT_KEY) === "1";
+$("voice-chatmode").checked = localStorage.getItem(VOICE_CHAT_KEY) !== "0";
 $("voice-chatmode").addEventListener("change", (e) => {
   localStorage.setItem(VOICE_CHAT_KEY, e.target.checked ? "1" : "0");
   paintVoiceModes();
