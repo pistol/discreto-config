@@ -14,11 +14,11 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=3";
+import { createVoice, timingLine, transcript } from "./voice.js?v=4";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.112";
+const PAGE_VERSION = "0.0.113";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2180,9 +2180,12 @@ $("passkey-later").addEventListener("click", () => {
 
 // Toasts go in one live region, so a screen reader reads them out.
 function showToast(text) {
-  const p = el("p", text, "meta toast");
-  $("toasts").append(p);
-  setTimeout(() => p.remove(), 6000);
+  // The same words already showing: keep that one up longer instead of stacking a copy.
+  const same = [...$("toasts").children].find((n) => n.textContent === text);
+  const p = same || el("p", text, "meta toast");
+  if (!same) $("toasts").append(p);
+  clearTimeout(p._t);
+  p._t = setTimeout(() => p.remove(), 6000);
 }
 
 // Two taps for a step that changes things: the first arms the button for five seconds,

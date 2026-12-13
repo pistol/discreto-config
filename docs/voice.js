@@ -173,17 +173,42 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     sink.gain.value = 0;
     proc.onaudioprocess = (e) => onFrame(e.inputBuffer.getChannelData(0));
     src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
+    chime("start");
     set("ready");
   }
 
+  // A short two-note sound: rising when a conversation starts, falling when it ends.
+  function chime(kind, on = ctx) {
+    if (!on?.createOscillator) return 0;
+    try {
+      const notes = kind === "end" ? [784, 523] : [523, 784];
+      const t0 = on.currentTime + 0.02;
+      notes.forEach((hz, i) => {
+        const o = on.createOscillator(), g = on.createGain();
+        const at = t0 + i * 0.11;
+        o.type = "sine";
+        o.frequency.value = hz;
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(0.18, at + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+        o.connect(g); g.connect(on.destination);
+        o.start(at); o.stop(at + 0.18);
+      });
+      return 320;
+    } catch { return 0; }
+  }
+
   function close() {
+    const was = ctx;
+    const ending = was && state !== "off" ? chime("end", was) : 0;
     cancelTurn();
     rec = null;
     clearTimeout(stopTimer);
     clearTimeout(relistenTimer);
     try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); } catch { /* already gone */ }
     stream?.getTracks().forEach((t) => t.stop());
-    ctx?.close().catch(() => {});
+    // Let the closing sound finish before the audio stops.
+    if (was) setTimeout(() => was.close().catch(() => {}), ending);
     ctx = stream = src = proc = sink = null;
     preroll.length = 0;
     if (navigator.audioSession) { try { navigator.audioSession.type = "auto"; } catch { /* older */ } }
@@ -205,6 +230,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       else if (rec.auto && !rec.spoke && (performance.now() - rec.started) / 1000 > IDLE_LISTEN_S) {
         rec = null;
         set("ready");
+        chime("end");
         onIdle();
       } else if ((performance.now() - rec.started) / 1000 > MAX_SECONDS) finishRecording();
       return;
@@ -233,7 +259,9 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     for (const f of r.frames) { all.set(f, o); o += f.length; }
     if (total / ctx.sampleRate < 0.3 || (!r.spoke && rms(all) < 0.004)) {
       set("ready");
-      onError("I didn't catch that. Hold the button while you talk.");
+      // Hands free, nothing said: no message, and a conversation simply keeps listening.
+      if (r.handsFree || r.auto) { if (conversation()) startRecording({ handsFree: true, auto: true }); }
+      else onError("I didn't catch that.");
       return;
     }
     const stoppedAt = performance.now();
@@ -360,7 +388,8 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
         if (!out) return;
         if (out.quiet) {
           turn = null; set("ready");
-          if (!t.heard) onError("I didn't catch that.");
+          if (conversation()) startRecording({ handsFree: true, auto: true });
+          else onError("I didn't catch that.");
           return;
         }
         res = out.res;
@@ -409,8 +438,10 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     if (t.cancelled) return;
     t.ended = true;
     if (t.error) onError(t.error);
-    if (!t.heard && !t.error) onError("I didn't catch that.");
+    const quiet = !t.heard && !t.error;
+    if (quiet && !conversation()) onError("I didn't catch that.");
     maybeDone();
+    if (quiet && conversation() && ctx && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: true });
   }
 
   return {

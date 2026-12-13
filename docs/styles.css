@@ -785,9 +785,17 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 .voice-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 2px 0 4px; }
 .voice-tochat { margin-left: auto; font-size: 0.85rem; }
 .voice-panel [hidden] { display: none !important; }
-.voice-top { flex-wrap: wrap; }
+.voice-top { flex-wrap: nowrap; }
+.voice-top .voice-status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-top #voice-close { flex: none; margin-left: auto; }
 .voice-modes { width: 100%; justify-content: center; }
 .voice-chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--link); font: inherit; font-size: 14px; }
 .voice-chip[aria-expanded="true"] { background: var(--line); }
 .voice-stop { display: inline-flex; align-items: center; gap: 6px; padding: 10px 22px; border: 0; border-radius: 999px; background: var(--bad); color: #fff; font: inherit; font-size: 16px; font-weight: 600; }
 .voice-stop .ico { width: 18px; height: 18px; fill: currentColor; stroke: none; }
+/* Content scrolls under the phone's floating shield, gear and pause: fade it out there, so a
+   message or toast passing under them doesn't read as overlapping text. */
+@media (max-width: 640px) {
+  .phone-top::before { content: ""; position: absolute; inset: 0 0 -14px 0; z-index: -1; pointer-events: none;
+    background: linear-gradient(var(--canvas) 70%, transparent); }
+}
