@@ -14,11 +14,11 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=4";
+import { createVoice, timingLine, transcript } from "./voice.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.113";
+const PAGE_VERSION = "0.0.114";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -3786,12 +3786,46 @@ const VOICE_BARGE_KEY = "discreto.voiceBarge";
 const VOICE_MODELS_KEY = "discreto.voiceModels";
 const VOICE_CONVO_KEY = "discreto.voiceConversation";
 const VOICE_CHAT_KEY = "discreto.voiceUseChat";
+const VOICE_RATE_KEY = "discreto.voiceRate";
+const DEVICE_TTS = "device";   // speak with a voice on this device; Discreto sends words only
+const IS_IPHONE = /iPhone|iPad/.test(navigator.userAgent);
 let voice = null;
 let voiceOptions = null;   // { default, options } from Discreto, read once per page
 
 // The models picked in the voice panel ({ stt, chat, tts, voice }); none means Discreto's own.
 function voicePicks() {
   try { return JSON.parse(localStorage.getItem(VOICE_MODELS_KEY) || "null"); } catch { return null; }
+}
+
+// What goes to Discreto: an iPhone voice's name stays on the phone.
+function voiceServerPicks() {
+  const p = voicePicks();
+  return p?.tts === DEVICE_TTS ? { ...p, voice: DEVICE_TTS } : p;
+}
+
+// The device voice to speak with, or null for Discreto's own voices.
+function voiceDevicePick() {
+  const p = voicePicks();
+  if (p?.tts !== DEVICE_TTS || !globalThis.speechSynthesis) return null;
+  return { name: p.voice, rate: Number(localStorage.getItem(VOICE_RATE_KEY)) || 1 };
+}
+
+// Voices on this device in the page's language, the better (Premium, Enhanced) ones first.
+function deviceVoices() {
+  const synth = globalThis.speechSynthesis;
+  if (!synth) return [];
+  const lang = (navigator.language || "en").slice(0, 2).toLowerCase();
+  const rank = (v) => (/premium/i.test(v.name) ? 0 : /enhanced/i.test(v.name) ? 1 : 2);
+  return synth.getVoices().filter((v) => v.lang?.toLowerCase().startsWith(lang))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+function paintVoiceRate() {
+  const device = $("voice-tts").value.startsWith(`${DEVICE_TTS}|`);
+  $("voice-rate-row").hidden = !device;
+  const r = Number(localStorage.getItem(VOICE_RATE_KEY)) || 1;
+  $("voice-rate").value = String(r);
+  $("voice-rate-v").textContent = `${r.toFixed(1)}x`;
 }
 
 function voiceOptionLabel(o) { return o.note ? `${o.label || o.id} (${o.note})` : (o.label || o.id); }
@@ -3813,13 +3847,21 @@ async function loadVoiceModels() {
   fill($("voice-chat"), (options.chat || []).map((o) => [o.id, voiceOptionLabel(o)]), pick.chat);
   const voices = [];
   for (const o of options.tts || []) for (const v of o.voices || []) voices.push([`${o.id}|${v}`, `${o.label || o.id}: ${v.replace(/_/g, " ")}${v === (o.voices || [])[0] && o.note ? ` (${o.note})` : ""}`]);
+  const here = IS_IPHONE ? "iPhone" : "This device";
+  for (const v of deviceVoices()) voices.push([`${DEVICE_TTS}|${v.name}`, `${here}: ${v.name}`]);
   fill($("voice-tts"), voices, `${pick.tts}|${pick.voice}`);
+  paintVoiceRate();
 }
+// Safari lists its voices a moment after the page loads.
+globalThis.speechSynthesis?.addEventListener?.("voiceschanged", () => { if (voiceOptions) loadVoiceModels(); });
 
 function saveVoicePicks() {
-  const [tts, v] = $("voice-tts").value.split("|");
+  const value = $("voice-tts").value;
+  const cut = value.indexOf("|");
+  const tts = value.slice(0, cut), v = value.slice(cut + 1);
   const pick = { stt: $("voice-stt").value, chat: $("voice-chat").value, tts, voice: v };
   localStorage.setItem(VOICE_MODELS_KEY, JSON.stringify(pick));
+  paintVoiceRate();
 }
 
 async function voiceSend(body, signal, path = "/api/voice/turn") {
@@ -3880,7 +3922,8 @@ async function openVoice() {
         paintVoiceModes();
       },
       onFirstSound: (ms) => { $("voice-timing").textContent = timingLine({ first_sound_ms: ms }); },
-      picks: voicePicks,
+      picks: voiceServerPicks,
+      deviceVoice: voiceDevicePick,
       onError: (msg) => showToast(msg),
       bargeIn: () => $("voice-barge").checked,
       conversation: () => $("voice-convo").checked,
@@ -3957,7 +4000,13 @@ $("voice-models-btn").addEventListener("click", async () => {
   if (!box.hidden) await loadVoiceModels();
 });
 for (const id of ["voice-stt", "voice-chat", "voice-tts"]) $(id).addEventListener("change", saveVoicePicks);
-$("voice-models-reset").addEventListener("click", () => { localStorage.removeItem(VOICE_MODELS_KEY); loadVoiceModels(); });
+$("voice-models-reset").addEventListener("click", () => {
+  localStorage.removeItem(VOICE_MODELS_KEY); localStorage.removeItem(VOICE_RATE_KEY); loadVoiceModels();
+});
+$("voice-rate").addEventListener("input", () => {
+  localStorage.setItem(VOICE_RATE_KEY, $("voice-rate").value);
+  paintVoiceRate();
+});
 {
   const talk = $("voice-talk");
   talk.addEventListener("pointerdown", (e) => {

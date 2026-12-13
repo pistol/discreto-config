@@ -138,7 +138,7 @@ export function historyAfter(history, heard, said) {
 export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSay = () => {},
   onDone = () => {}, onError = () => {}, bargeIn = () => true, picks = () => null,
   onFirstSound = () => {}, conversation = () => false, useChat = () => false,
-  hear = null, askChat = null, speak = null, onIdle = () => {} } = {}) {
+  hear = null, askChat = null, speak = null, onIdle = () => {}, deviceVoice = () => null } = {}) {
   let ctx = null, stream = null, src = null, proc = null, sink = null;
   let state = "off", history = [], log = [];   // history: sent back as context; log: the whole talk
   let rec = null;                 // { frames, started, tap, spoke } while recording
@@ -174,6 +174,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     proc.onaudioprocess = (e) => onFrame(e.inputBuffer.getChannelData(0));
     src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
     chime("start");
+    // iPhone voices: Safari speaks only after a first utterance from a tap, and opening the
+    // panel is one. A silent, empty one does it.
+    if (deviceVoice() && globalThis.speechSynthesis) {
+      try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch { /* none */ }
+    }
     set("ready");
   }
 
@@ -339,6 +344,31 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     set("speaking");
   }
 
+  // Say words with a voice on this device (speechSynthesis), queued after what's playing.
+  // Each utterance stands in the playing set like a sound, so barge in, Stop and the end of
+  // the reply work the same as with Discreto's voices.
+  function speakHere(text) {
+    const dv = deviceVoice();
+    const synth = globalThis.speechSynthesis;
+    if (!dv || !synth || !text.trim()) return;
+    const u = new SpeechSynthesisUtterance(text);
+    const v = synth.getVoices().find((x) => x.name === dv.name);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = Math.min(2, Math.max(0.5, Number(dv.rate) || 1));
+    const t = turn;
+    const node = { stop: () => synth.cancel(), onended: null };
+    u.onstart = () => {
+      if (t && t === turn && t.firstSound == null) {
+        t.firstSound = Math.round(performance.now() - t.stoppedAt);
+        onFirstSound(t.firstSound);
+      }
+    };
+    u.onend = u.onerror = () => { if (playing.delete(node)) maybeDone(); };
+    playing.add(node);
+    synth.speak(u);
+    set("speaking");
+  }
+
   function maybeDone() {
     if (turn?.ended && !playing.size) {
       const t = turn;
@@ -411,7 +441,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     const handle = (ev) => {
       if (t.cancelled) return;
       if ("heard" in ev) { t.heard = ev.heard; t.models = ev.models || null; onHeard(ev.heard, t.models); }
-      else if ("say" in ev) { t.said.push(ev.say); onSay(ev.say); }
+      else if ("say" in ev) { t.said.push(ev.say); onSay(ev.say); if (deviceVoice()) speakHere(ev.say); }
       else if ("pcm" in ev) play(ev.pcm, ev.rate || 24000);
       else if ("error" in ev) { t.error = ev.error; }
       else if (ev.done) {
@@ -466,7 +496,7 @@ export function timingLine(timing, models) {
   if (timing?.first_clause_ms != null) inside.push(`first words ${sec(timing.first_clause_ms)}`);
   if (timing?.first_audio_ms != null) inside.push(`first audio ${sec(timing.first_audio_ms)}`);
   if (inside.length) parts.push(`in Discreto: ${inside.join(", ")}`);
-  const used = models ? [models.stt, models.chat, models.tts && `${models.tts} ${models.voice || ""}`.trim()].filter(Boolean) : [];
+  const used = models ? [models.stt, models.chat, models.tts && (models.tts === "device" ? "voice on this device" : `${models.tts} ${models.voice || ""}`.trim())].filter(Boolean) : [];
   return parts.join("; ") + (parts.length ? "." : "") + (used.length ? ` ${used.join(" · ")}` : "");
 }
 

@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=56">
+  <link rel="stylesheet" href="styles.css?v=57">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=3">
   <link rel="modulepreload" href="config.js?v=4">
@@ -20,7 +20,7 @@
   <link rel="modulepreload" href="session.js?v=2">
   <link rel="modulepreload" href="member.js?v=2">
   <link rel="modulepreload" href="reach.js?v=2">
-  <link rel="modulepreload" href="voice.js?v=4">
+  <link rel="modulepreload" href="voice.js?v=5">
 </head>
 <body>
   <header id="topbar"></header>
@@ -193,6 +193,7 @@
             <label>Hearing <select id="voice-stt"></select></label>
             <label id="voice-chat-pick">Answer <select id="voice-chat"></select></label>
             <label>Voice <select id="voice-tts"></select></label>
+            <label id="voice-rate-row" hidden>Speed <input type="range" id="voice-rate" min="0.7" max="1.6" step="0.1" value="1"> <span id="voice-rate-v">1.0x</span></label>
             <button type="button" id="voice-models-reset" class="link">Use defaults</button>
           </div>
           <p id="voice-heard" class="voice-heard"></p>
@@ -320,6 +321,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=119"></script>
+  <script type="module" src="app.js?v=120"></script>
 </body>
 </html>

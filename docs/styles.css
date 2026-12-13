@@ -799,3 +799,5 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
   .phone-top::before { content: ""; position: absolute; inset: 0 0 -14px 0; z-index: -1; pointer-events: none;
     background: linear-gradient(var(--canvas) 70%, transparent); }
 }
+#voice-rate { width: 120px; vertical-align: middle; accent-color: var(--accent); }
+#voice-rate-v { font-variant-numeric: tabular-nums; color: var(--muted); }
