@@ -62,7 +62,7 @@ main.doc h2 { margin-top: 1.5rem; }
 #start-form input { flex: 1; min-width: 220px; }
 
 table.usage { border-collapse: collapse; font-size: 13px; }
-table.usage th, table.usage td { border: 1px solid var(--line, #ddd); padding: 3px 8px; text-align: right; }
+table.usage th, table.usage td { border: 1px solid var(--line); padding: 3px 8px; text-align: right; }
 table.usage th:first-child, table.usage td:first-child,
 table.usage th:nth-child(2), table.usage td:nth-child(2) { text-align: left; }
 #log-usage { margin: 8px 0 14px; }
@@ -148,7 +148,7 @@ button.small { padding: 3px 10px; font-size: 13px; min-height: 44px; }
 .item-list .gmail-link { margin: 4px 0 0; font-size: 0.85em; }
 
 /* The plan: waiting on you, and what Discreto is working through */
-.plan { border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 10px 14px; margin: 0 0 14px; }
+.plan { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 14px; }
 .plan h3 { font-size: 0.95rem; margin: 6px 0 4px; }
 .plan-sec + .plan-sec { margin-top: 10px; }
 .plan-list { margin: 0; padding-left: 1.2rem; }
@@ -755,3 +755,22 @@ body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 .card-panel dl.facts { margin: 0 0 6px; }
 .card-panel input[type="date"] { padding: 6px 8px; }
 a.button { display: inline-block; text-decoration: none; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+
+/* Voice: hold to talk, above the composer. */
+.voice-panel { display: grid; gap: 8px; justify-items: center; margin: 0 0 8px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); }
+.voice-panel[hidden] { display: none; }
+.voice-top { display: flex; align-items: center; gap: 8px; width: 100%; }
+.voice-status { font-weight: 600; }
+.voice-opt { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--fg2); }
+.voice-heard, .voice-said { margin: 0; width: 100%; min-height: 0; overflow-wrap: anywhere; }
+.voice-heard { color: var(--fg2); }
+.voice-heard:empty, .voice-said:empty { display: none; }
+.voice-talk { display: grid; place-items: center; width: 76px; height: 76px; padding: 0; border: 0; border-radius: 50%; background: var(--link); color: var(--canvas); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.voice-talk .ico { width: 32px; height: 32px; }
+.voice-panel[data-state="listening"] .voice-talk { background: var(--bad); animation: voice-pulse 1.2s ease-in-out infinite; }
+.voice-panel[data-state="sending"] .voice-talk, .voice-panel[data-state="off"] .voice-talk { opacity: 0.6; }
+.voice-panel[data-state="speaking"] .voice-talk { background: var(--ok); }
+.voice-note { margin: 0; font-size: 13px; color: var(--muted); text-align: center; }
+#voice-btn.on { color: var(--link); }
+@keyframes voice-pulse { 50% { transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { .voice-panel[data-state="listening"] .voice-talk { animation: none; } }

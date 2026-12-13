@@ -14,10 +14,11 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
+import { createVoice } from "./voice.js?v=1";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.108";
+const PAGE_VERSION = "0.0.109";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -133,11 +134,11 @@ function ensureSession() {
 }
 
 // The body is turned into bytes once, so the signature covers exactly what is sent.
-async function signedFetch(s, path, method, bytes) {
+async function signedFetch(s, path, method, bytes, signal) {
   const url = `${ENCLAVE_URL}${path}`;
   const headers = { Authorization: await authHeader(s, method, url, bytes) };
   if (bytes) headers["Content-Type"] = "application/json";
-  return client.fetch(url, { method, headers, body: bytes || undefined });
+  return client.fetch(url, { method, headers, body: bytes || undefined, ...(signal ? { signal } : {}) });
 }
 
 async function detailOf(res) {
@@ -1968,6 +1969,7 @@ function activityStats(c) {
   const replies = (runs.chat || 0) + (runs.incognito || 0);
   if (replies) out.push([fmtNum(replies), replies === 1 ? "reply" : "replies"]);
   if (c.chats) out.push([fmtNum(c.chats), c.chats === 1 ? "new chat" : "new chats"]);
+  if (c.voice) out.push([fmtNum(c.voice), c.voice === 1 ? "voice turn" : "voice turns"]);
   if (runs.triage) out.push([fmtNum(runs.triage), runs.triage === 1 ? "inbox check" : "inbox checks"]);
   const cards = sum(c.cards);
   if (cards) out.push([fmtNum(cards), cards === 1 ? "card action" : "card actions"]);
@@ -3751,6 +3753,97 @@ $("chat-form").addEventListener("submit", (e) => {
   if (sendQueue.length) { queueMessage(message, files); sendNext(); return; } // held ones go first
   sendChat(message, files);
 });
+
+// Voice (voice.js): hold to talk, the reply spoken as it streams, and cutting in by pressing
+// or by talking. The reply comes from a fast model with no access to mail yet. Nothing is
+// saved; the last few spoken turns live in this page until the voice panel closes.
+const VOICE_BARGE_KEY = "discreto.voiceBarge";
+let voice = null;
+
+async function voiceSend(body, signal) {
+  const bytes = enc.encode(JSON.stringify(body));
+  const path = "/api/voice/turn";
+  let res = await signedFetch(await ensureSession(), path, "POST", bytes, signal);
+  if (res.status === 401 && (await detailOf(res)) === "session expired") {
+    session = null;
+    res = await signedFetch(await ensureSession(), path, "POST", bytes, signal);
+  }
+  if (res.status === 401) throw new Error("Discreto didn't accept this sign-in. Reload the page and try again.");
+  if ([502, 503, 504].includes(res.status)) { watchRestart(); throw cutOff(); }
+  if (res.status === 404) throw new Error("Discreto's server is older than this page. Start it again to update it.");
+  return res;
+}
+
+function voiceWords(state) {
+  const barge = $("voice-barge").checked;
+  return { off: "Opening the microphone...", ready: "Hold to talk", listening: "Listening...", sending: "Thinking...",
+    speaking: barge ? "Speaking. Press or talk to cut in." : "Speaking. Press to cut in." }[state] || "";
+}
+
+function voiceState(state) {
+  $("voice-panel").dataset.state = state;
+  $("voice-status").textContent = voiceWords(state);
+  $("voice-talk").setAttribute("aria-label", state === "listening" ? "Send" : state === "speaking" ? "Interrupt and talk" : "Hold to talk");
+}
+
+async function openVoice() {
+  if (!voice) {
+    voice = createVoice({
+      send: voiceSend,
+      onState: voiceState,
+      onHeard: (text) => { $("voice-heard").textContent = text ? `You: ${text}` : ""; $("voice-said").textContent = ""; },
+      onSay: (text) => { const p = $("voice-said"); p.textContent = p.textContent ? `${p.textContent} ${text}` : text; },
+      onDone: (text) => { $("voice-said").textContent = text; },
+      onError: (msg) => showToast(msg),
+      bargeIn: () => $("voice-barge").checked,
+    });
+  }
+  $("voice-panel").hidden = false;
+  $("voice-btn").classList.add("on");
+  voiceState("off");
+  try {
+    await ensureSession();
+    await voice.open();
+  } catch (err) {
+    showToast(err.signedOut ? "Sign in first to talk to Discreto." : err.message);
+    closeVoice();
+  }
+}
+
+function closeVoice() {
+  voice?.close();
+  voice?.clearHistory();
+  $("voice-panel").hidden = true;
+  $("voice-btn").classList.remove("on");
+  $("voice-heard").textContent = "";
+  $("voice-said").textContent = "";
+}
+
+$("voice-barge").checked = localStorage.getItem(VOICE_BARGE_KEY) !== "0";
+$("voice-barge").addEventListener("change", (e) => {
+  localStorage.setItem(VOICE_BARGE_KEY, e.target.checked ? "1" : "0");
+  if (voice) voiceState(voice.state);
+});
+$("voice-btn").addEventListener("click", () => { if ($("voice-panel").hidden) openVoice(); else closeVoice(); });
+$("voice-close").addEventListener("click", closeVoice);
+{
+  const talk = $("voice-talk");
+  talk.addEventListener("pointerdown", (e) => {
+    if (e.button > 0) return;
+    e.preventDefault();
+    try { talk.setPointerCapture(e.pointerId); } catch { /* not supported */ }
+    voice?.press();
+  });
+  for (const ev of ["pointerup", "pointercancel"]) talk.addEventListener(ev, () => voice?.release());
+  talk.addEventListener("contextmenu", (e) => e.preventDefault());
+  talk.addEventListener("keydown", (e) => {
+    if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); voice?.press(); }
+  });
+  talk.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") voice?.release(); });
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("voice-panel").hidden) closeVoice(); });
+// The microphone is never left open behind your back.
+document.addEventListener("visibilitychange", () => { if (document.hidden && !$("voice-panel").hidden) closeVoice(); });
 
 // Attachments: images and PDFs, from the + menu, drag and drop or paste. Images are made smaller
 // here first. They go to Discreto with the message; a saved chat keeps them with the conversation
