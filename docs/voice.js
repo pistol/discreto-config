@@ -11,7 +11,9 @@
 
 export const SEND_RATE = 16000;          // what the recording is sent at
 export const MAX_SECONDS = 55;           // a question's longest recording
-export const HISTORY_TURNS = 6;          // question and answer pairs sent back as context
+export const HISTORY_TURNS = 6;
+export const RELISTEN_MS = 350;          // conversation: wait this long after a reply ends, so its echo fades
+export const IDLE_LISTEN_S = 15;         // conversation: stop listening after this long with nothing said          // question and answer pairs sent back as context
 const FRAME = 2048;                      // samples per mic frame, ~43 ms at 48 kHz
 const PREROLL_MS = 400;                  // kept from before speech is noticed, so no word is cut
 const TAP_MS = 300;                      // a press shorter than this is a tap: talk until you stop
@@ -126,17 +128,26 @@ export function historyAfter(history, heard, said) {
 // send(body, signal) -> Response. Callbacks: onState(state), onHeard(text), onSay(text),
 // onDone(text, timing), onError(message). bargeIn() says whether talking interrupts.
 // States: "off", "ready", "listening", "sending", "speaking".
+// picks() gives the models to use ({ stt, chat, tts, voice }, any left out use Discreto's own);
+// onFirstSound(ms) says how long after you stopped talking the reply started to play.
+// conversation() says whether to listen again on its own after each reply (a pause sends).
+// useChat() says whether spoken turns go into the chat: then hear(body, signal) turns the
+// recording into words, askChat(text) runs them as a chat message and gives back the reply,
+// and speak(body, signal) streams that reply as speech, like send does for a voice turn.
+// onIdle() is told when a conversation stops listening because nothing was said.
 export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSay = () => {},
-  onDone = () => {}, onError = () => {}, bargeIn = () => true } = {}) {
+  onDone = () => {}, onError = () => {}, bargeIn = () => true, picks = () => null,
+  onFirstSound = () => {}, conversation = () => false, useChat = () => false,
+  hear = null, askChat = null, speak = null, onIdle = () => {} } = {}) {
   let ctx = null, stream = null, src = null, proc = null, sink = null;
-  let state = "off", history = [];
+  let state = "off", history = [], log = [];   // history: sent back as context; log: the whole talk
   let rec = null;                 // { frames, started, tap, spoke } while recording
   const preroll = [];             // recent mic frames
   let turn = null;                // { abort, reader, said, heard, ended }
   let playing = new Set(), playAt = 0;
   const gate = new SpeechGate();
   const interruptGate = new SpeechGate({ startMs: 250 });
-  let pressAt = 0, stopTimer = null;
+  let pressAt = 0, stopTimer = null, relistenTimer = null;
 
   const set = (s) => { if (state !== s) { state = s; onState(s); } };
 
@@ -169,6 +180,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     cancelTurn();
     rec = null;
     clearTimeout(stopTimer);
+    clearTimeout(relistenTimer);
     try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); } catch { /* already gone */ }
     stream?.getTracks().forEach((t) => t.stop());
     ctx?.close().catch(() => {});
@@ -190,7 +202,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       if (said === "start") rec.spoke = true;
       // Hands free (a tap, or an interruption by voice): a pause after speech ends the question.
       if (rec.handsFree && said === "end" && rec.spoke) finishRecording();
-      else if ((performance.now() - rec.started) / 1000 > MAX_SECONDS) finishRecording();
+      else if (rec.auto && !rec.spoke && (performance.now() - rec.started) / 1000 > IDLE_LISTEN_S) {
+        rec = null;
+        set("ready");
+        onIdle();
+      } else if ((performance.now() - rec.started) / 1000 > MAX_SECONDS) finishRecording();
       return;
     }
     if (state === "speaking" && bargeIn() && interruptGate.feed(level, ms) === "start") {
@@ -199,10 +215,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     }
   }
 
-  function startRecording({ handsFree = false, spoke = false, withPreroll = false } = {}) {
+  function startRecording({ handsFree = false, spoke = false, withPreroll = false, auto = false } = {}) {
+    clearTimeout(relistenTimer);
     gate.reset();
     if (spoke) gate.talking = true;
-    rec = { frames: withPreroll ? [...preroll] : [], started: performance.now(), handsFree, spoke };
+    rec = { frames: withPreroll ? [...preroll] : [], started: performance.now(), handsFree, spoke, auto };
     set("listening");
   }
 
@@ -219,8 +236,9 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       onError("I didn't catch that. Hold the button while you talk.");
       return;
     }
+    const stoppedAt = performance.now();
     const wav = wavBytes(downsample(all, ctx.sampleRate), SEND_RATE);
-    runTurn(toBase64(wav));
+    runTurn(toBase64(wav), stoppedAt);
   }
 
   // The button: press interrupts whatever is going on and listens. A long press is hold to
@@ -251,6 +269,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     cancelTurn();
     // What it got to say before you cut in is what the next turn knows it said.
     if (t?.heard) history = historyAfter(history, t.heard, t.said.join(" "));
+    if (t?.heard && !t.viaChat) addLog(t.heard, t.said.join(" "));
+  }
+
+  function addLog(heard, said) {
+    if (heard) log.push({ role: "user", content: heard });
+    if (heard && said) log.push({ role: "assistant", content: said });
   }
 
   function cancelTurn() {
@@ -269,6 +293,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   function play(b64, rate) {
     const data = pcmFloats(b64);
     if (!data.length) return;
+    if (turn && turn.firstSound == null) {
+      const wait = Math.max(0, playAt - ctx.currentTime, 0.03) * 1000;
+      turn.firstSound = Math.round(performance.now() - turn.stoppedAt + wait);
+      onFirstSound(turn.firstSound);
+    }
     const buf = ctx.createBuffer(1, data.length, rate);
     buf.getChannelData(0).set(data);
     const node = ctx.createBufferSource();
@@ -287,18 +316,57 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       const t = turn;
       turn = null;
       history = historyAfter(history, t.heard, t.text);
+      if (!t.viaChat) addLog(t.heard, t.text);
       set("ready");
-      if (t.text) onDone(t.text, t.timing);
+      if (t.text) onDone(t.text, { ...(t.timing || {}), first_sound_ms: t.firstSound }, t.models);
+      // A conversation goes on: listen again once the reply has finished, unless it failed.
+      if (t.text && !t.error && conversation()) {
+        clearTimeout(relistenTimer);
+        relistenTimer = setTimeout(() => {
+          if (ctx && state === "ready" && !rec && !turn && conversation()) startRecording({ handsFree: true, auto: true });
+        }, RELISTEN_MS);
+      }
     }
   }
 
-  async function runTurn(audio) {
-    const t = { abort: new AbortController(), reader: null, said: [], heard: "", ended: false, text: "", timing: null };
+  // Be the chat: the words go in as a chat message, and its reply is spoken.
+  async function chatTurn(t, audio, models) {
+    const h = await hear(models ? { audio, models } : { audio }, t.abort.signal);
+    if (t.cancelled) return null;
+    t.heard = (h?.heard || "").trim();
+    t.models = h?.models ? { ...h.models, chat: "this chat's model" } : null;
+    if (!t.heard) return { quiet: true };
+    onHeard(t.heard, t.models);
+    const asked = performance.now();
+    const reply = await askChat(t.heard);
+    if (t.cancelled) return null;
+    if (!reply) return { quiet: true };
+    t.chatTiming = { stt_ms: h.stt_ms, chat_ms: Math.round(performance.now() - asked) };
+    return { res: await speak(models ? { text: reply, models } : { text: reply }, t.abort.signal) };
+  }
+
+  async function runTurn(audio, stoppedAt = performance.now()) {
+    const t = { abort: new AbortController(), reader: null, said: [], heard: "", ended: false, text: "", timing: null,
+      stoppedAt, firstSound: null, models: null };
     turn = t;
     set("sending");
     let res;
+    const chat = useChat() && hear && askChat && speak;
+    t.viaChat = Boolean(chat);
     try {
-      res = await send({ audio, history }, t.abort.signal);
+      const models = picks();
+      if (chat) {
+        const out = await chatTurn(t, audio, models);
+        if (!out) return;
+        if (out.quiet) {
+          turn = null; set("ready");
+          if (!t.heard) onError("I didn't catch that.");
+          return;
+        }
+        res = out.res;
+      } else {
+        res = await send(models ? { audio, history, models } : { audio, history }, t.abort.signal);
+      }
     } catch (err) {
       if (t.cancelled) return;
       turn = null; set("ready"); onError(err?.message || "Voice failed."); return;
@@ -313,11 +381,14 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     const lines = lineReader();
     const handle = (ev) => {
       if (t.cancelled) return;
-      if ("heard" in ev) { t.heard = ev.heard; onHeard(ev.heard); }
+      if ("heard" in ev) { t.heard = ev.heard; t.models = ev.models || null; onHeard(ev.heard, t.models); }
       else if ("say" in ev) { t.said.push(ev.say); onSay(ev.say); }
       else if ("pcm" in ev) play(ev.pcm, ev.rate || 24000);
       else if ("error" in ev) { t.error = ev.error; }
-      else if (ev.done) { t.text = ev.text || t.said.join(" "); t.timing = ev.timing || null; }
+      else if (ev.done) {
+        t.text = ev.text || t.said.join(" ");
+        t.timing = t.chatTiming ? { ...t.chatTiming, first_audio_ms: ev.timing?.first_audio_ms } : ev.timing || null;
+      }
     };
     try {
       if (res.body?.getReader) {
@@ -346,6 +417,35 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     open, close, press, release, interrupt: () => { interrupt(); set(ctx ? "ready" : "off"); },
     get state() { return state; },
     get history() { return history; },
-    clearHistory() { history = []; },
+    // Start listening as if the reply had just ended (conversation mode switched on).
+    listen() { if (ctx && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: true }); },
+    get log() { return log; },
+    clearHistory() { history = []; log = []; },
   };
+}
+
+// One line on how fast a turn was, for trying models against each other.
+export function timingLine(timing, models) {
+  const sec = (ms) => `${(ms / 1000).toFixed(2)} s`;
+  const parts = [];
+  if (timing?.first_sound_ms != null) parts.push(`First sound ${sec(timing.first_sound_ms)} after you stopped`);
+  const inside = [];
+  if (timing?.stt_ms != null) inside.push(`heard ${sec(timing.stt_ms)}`);
+  if (timing?.chat_ms != null) inside.push(`chat reply ${sec(timing.chat_ms)}`);
+  if (timing?.first_clause_ms != null) inside.push(`first words ${sec(timing.first_clause_ms)}`);
+  if (timing?.first_audio_ms != null) inside.push(`first audio ${sec(timing.first_audio_ms)}`);
+  if (inside.length) parts.push(`in Discreto: ${inside.join(", ")}`);
+  const used = models ? [models.stt, models.chat, models.tts && `${models.tts} ${models.voice || ""}`.trim()].filter(Boolean) : [];
+  return parts.join("; ") + (parts.length ? "." : "") + (used.length ? ` ${used.join(" · ")}` : "");
+}
+
+// The spoken conversation as text for the chat box: what you said and what it answered.
+export function transcript(history, label = "Discreto") {
+  const lines = [];
+  for (const m of history || []) {
+    const text = (m.content || "").trim();
+    if (!text) continue;
+    lines.push(m.role === "user" ? `Me: ${text}` : `${label}: ${text}`);
+  }
+  return lines.length ? `From a voice conversation:\n${lines.join("\n")}` : "";
 }

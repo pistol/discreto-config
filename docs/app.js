@@ -14,11 +14,11 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice } from "./voice.js?v=1";
+import { createVoice, timingLine, transcript } from "./voice.js?v=3";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.109";
+const PAGE_VERSION = "0.0.110";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -3115,6 +3115,7 @@ async function sendChat(message, files = takeAttachments()) {
     setContext(out.usage);
     if (n) refreshBadges();
     loadDecisions();
+    return out.reply || "";
   } catch (err) {
     unfollow();
     pendingMsg.remove();
@@ -3758,11 +3759,47 @@ $("chat-form").addEventListener("submit", (e) => {
 // or by talking. The reply comes from a fast model with no access to mail yet. Nothing is
 // saved; the last few spoken turns live in this page until the voice panel closes.
 const VOICE_BARGE_KEY = "discreto.voiceBarge";
+const VOICE_MODELS_KEY = "discreto.voiceModels";
+const VOICE_CONVO_KEY = "discreto.voiceConversation";
+const VOICE_CHAT_KEY = "discreto.voiceUseChat";
 let voice = null;
+let voiceOptions = null;   // { default, options } from Discreto, read once per page
 
-async function voiceSend(body, signal) {
+// The models picked in the voice panel ({ stt, chat, tts, voice }); none means Discreto's own.
+function voicePicks() {
+  try { return JSON.parse(localStorage.getItem(VOICE_MODELS_KEY) || "null"); } catch { return null; }
+}
+
+function voiceOptionLabel(o) { return o.note ? `${o.label || o.id} (${o.note})` : (o.label || o.id); }
+
+async function loadVoiceModels() {
+  if (!voiceOptions) {
+    try { voiceOptions = await api("/api/voice/options"); } catch { return; }
+  }
+  const { options = {}, default: def = {} } = voiceOptions;
+  const pick = { ...def, ...(voicePicks() || {}) };
+  const fill = (sel, items, current) => {
+    sel.replaceChildren(...items.map(([value, label]) => {
+      const o = document.createElement("option");
+      o.value = value; o.textContent = label; o.selected = value === current;
+      return o;
+    }));
+  };
+  fill($("voice-stt"), (options.stt || []).map((o) => [o.id, voiceOptionLabel(o)]), pick.stt);
+  fill($("voice-chat"), (options.chat || []).map((o) => [o.id, voiceOptionLabel(o)]), pick.chat);
+  const voices = [];
+  for (const o of options.tts || []) for (const v of o.voices || []) voices.push([`${o.id}|${v}`, `${o.label || o.id}: ${v.replace(/_/g, " ")}${v === (o.voices || [])[0] && o.note ? ` (${o.note})` : ""}`]);
+  fill($("voice-tts"), voices, `${pick.tts}|${pick.voice}`);
+}
+
+function saveVoicePicks() {
+  const [tts, v] = $("voice-tts").value.split("|");
+  const pick = { stt: $("voice-stt").value, chat: $("voice-chat").value, tts, voice: v };
+  localStorage.setItem(VOICE_MODELS_KEY, JSON.stringify(pick));
+}
+
+async function voiceSend(body, signal, path = "/api/voice/turn") {
   const bytes = enc.encode(JSON.stringify(body));
-  const path = "/api/voice/turn";
   let res = await signedFetch(await ensureSession(), path, "POST", bytes, signal);
   if (res.status === 401 && (await detailOf(res)) === "session expired") {
     session = null;
@@ -3774,9 +3811,28 @@ async function voiceSend(body, signal) {
   return res;
 }
 
+// Be the chat: the words go into the open chat as a message, through its own model (with mail
+// and memory), and the reply is spoken. A reply still on its way there comes first.
+async function voiceAskChat(text) {
+  if (turnBusy) { showToast("A chat reply is still on its way. Talk again when it's done."); return null; }
+  return sendChat(text, []);
+}
+
+function voiceChatMode() { return $("voice-chatmode").checked; }
+
+function paintVoiceModes() {
+  const chat = voiceChatMode();
+  $("voice-chat-pick").hidden = chat;   // the chat's own model answers
+  $("voice-tochat").hidden = chat || !(voice?.log.length);
+  $("voice-note").textContent = chat
+    ? "What you say goes into this chat, and the chat's model answers, with your mail. Its reply is spoken. Press to cut in."
+    : "Hold to talk, or tap and talk. Press again to cut in. This voice can't read your mail, and nothing is saved.";
+}
+
 function voiceWords(state) {
   const barge = $("voice-barge").checked;
-  return { off: "Opening the microphone...", ready: "Hold to talk", listening: "Listening...", sending: "Thinking...",
+  const listen = $("voice-convo").checked ? "Listening... pause to send." : "Listening...";
+  return { off: "Opening the microphone...", ready: $("voice-convo").checked ? "Tap to talk" : "Hold to talk", listening: listen, sending: "Thinking...",
     speaking: barge ? "Speaking. Press or talk to cut in." : "Speaking. Press to cut in." }[state] || "";
 }
 
@@ -3791,16 +3847,29 @@ async function openVoice() {
     voice = createVoice({
       send: voiceSend,
       onState: voiceState,
-      onHeard: (text) => { $("voice-heard").textContent = text ? `You: ${text}` : ""; $("voice-said").textContent = ""; },
+      onHeard: (text) => { $("voice-heard").textContent = text ? `You: ${text}` : ""; $("voice-said").textContent = ""; $("voice-timing").textContent = ""; },
       onSay: (text) => { const p = $("voice-said"); p.textContent = p.textContent ? `${p.textContent} ${text}` : text; },
-      onDone: (text) => { $("voice-said").textContent = text; },
+      onDone: (text, timing, models) => {
+        $("voice-said").textContent = text;
+        $("voice-timing").textContent = timingLine(timing, models);
+        paintVoiceModes();
+      },
+      onFirstSound: (ms) => { $("voice-timing").textContent = timingLine({ first_sound_ms: ms }); },
+      picks: voicePicks,
       onError: (msg) => showToast(msg),
       bargeIn: () => $("voice-barge").checked,
+      conversation: () => $("voice-convo").checked,
+      useChat: voiceChatMode,
+      hear: (body, signal) => api("/api/voice/hear", { method: "POST", body, signal }),
+      askChat: voiceAskChat,
+      speak: (body, signal) => voiceSend(body, signal, "/api/voice/say"),
+      onIdle: () => showToast("I stopped listening. Tap the mic to go on."),
     });
   }
   $("voice-panel").hidden = false;
   $("voice-btn").classList.add("on");
   voiceState("off");
+  paintVoiceModes();
   try {
     await ensureSession();
     await voice.open();
@@ -3817,7 +3886,33 @@ function closeVoice() {
   $("voice-btn").classList.remove("on");
   $("voice-heard").textContent = "";
   $("voice-said").textContent = "";
+  $("voice-timing").textContent = "";
 }
+
+// Send to chat: the spoken conversation goes into the chat box, for you to send or change.
+function voiceToChat() {
+  const text = transcript(voice?.log);
+  if (!text) return;
+  const box = $("chat-input");
+  box.value = box.value.trim() ? `${box.value.trim()}\n\n${text}` : text;
+  autoGrow(box);
+  voice.clearHistory();
+  paintVoiceModes();
+  closeVoice();
+  box.focus();
+}
+
+$("voice-convo").checked = localStorage.getItem(VOICE_CONVO_KEY) === "1";
+$("voice-convo").addEventListener("change", (e) => {
+  localStorage.setItem(VOICE_CONVO_KEY, e.target.checked ? "1" : "0");
+  if (voice) { voiceState(voice.state); if (e.target.checked) voice.listen(); }
+});
+$("voice-chatmode").checked = localStorage.getItem(VOICE_CHAT_KEY) === "1";
+$("voice-chatmode").addEventListener("change", (e) => {
+  localStorage.setItem(VOICE_CHAT_KEY, e.target.checked ? "1" : "0");
+  paintVoiceModes();
+});
+$("voice-tochat").addEventListener("click", voiceToChat);
 
 $("voice-barge").checked = localStorage.getItem(VOICE_BARGE_KEY) !== "0";
 $("voice-barge").addEventListener("change", (e) => {
@@ -3826,6 +3921,14 @@ $("voice-barge").addEventListener("change", (e) => {
 });
 $("voice-btn").addEventListener("click", () => { if ($("voice-panel").hidden) openVoice(); else closeVoice(); });
 $("voice-close").addEventListener("click", closeVoice);
+$("voice-models-btn").addEventListener("click", async () => {
+  const box = $("voice-models");
+  box.hidden = !box.hidden;
+  $("voice-models-btn").setAttribute("aria-expanded", String(!box.hidden));
+  if (!box.hidden) await loadVoiceModels();
+});
+for (const id of ["voice-stt", "voice-chat", "voice-tts"]) $(id).addEventListener("change", saveVoicePicks);
+$("voice-models-reset").addEventListener("click", () => { localStorage.removeItem(VOICE_MODELS_KEY); loadVoiceModels(); });
 {
   const talk = $("voice-talk");
   talk.addEventListener("pointerdown", (e) => {

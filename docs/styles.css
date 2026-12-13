@@ -774,3 +774,14 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 #voice-btn.on { color: var(--link); }
 @keyframes voice-pulse { 50% { transform: scale(1.06); } }
 @media (prefers-reduced-motion: reduce) { .voice-panel[data-state="listening"] .voice-talk { animation: none; } }
+.voice-models { display: flex; flex-wrap: wrap; gap: 8px 12px; width: 100%; align-items: center; font-size: 14px; color: var(--fg2); }
+.voice-models[hidden] { display: none; }
+.voice-models label { display: flex; align-items: center; gap: 6px; }
+.voice-models select { max-width: 15em; font: inherit; }
+.voice-models-btn { font-size: 14px; }
+.voice-timing { margin: 0; width: 100%; font-size: 13px; color: var(--muted); }
+.voice-timing:empty { display: none; }
+
+.voice-modes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 2px 0 4px; }
+.voice-tochat { margin-left: auto; font-size: 0.85rem; }
+.voice-panel [hidden] { display: none !important; }
