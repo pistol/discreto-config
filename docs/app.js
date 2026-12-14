@@ -18,7 +18,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.118";
+const PAGE_VERSION = "0.0.119";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1362,7 +1362,7 @@ async function providerList() {
   return mailProviders;
 }
 
-function mailboxFlow(box, onClose) {
+function mailboxFlow(box, onClose, extra = false) {
   box.hidden = false;
   box.replaceChildren();
   const close = () => { box.replaceChildren(); onClose?.(); };
@@ -1380,23 +1380,27 @@ function mailboxFlow(box, onClose) {
   go.type = "submit";
   const row = el("div", null, "row");
   row.append(go, cancel);
-  form.append(el("p", "Which address should Discreto read?", "meta"), email, row);
+  form.append(el("p", extra ? "Which other address should Discreto read too?" : "Which address should Discreto read?", "meta"), email, row);
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     go.disabled = true;
     try {
       const got = await api("/api/mailbox/detect", { method: "POST", body: { email: email.value } });
-      showProvider(box, email.value.trim(), got, close);
+      showProvider(box, email.value.trim(), got, close, extra);
     } catch (err) { showToast(err.message); go.disabled = false; }
   });
   box.append(form);
   email.focus();
 }
 
-async function showProvider(box, address, got, close) {
+async function showProvider(box, address, got, close, extra = false) {
   box.replaceChildren();
   const cancel = button("Cancel", close, "link");
   const list = await providerList().catch(() => []);
+  if (got.provider === "gmail" && extra) {
+    box.append(el("p", "A second Gmail account can't be added yet. iCloud, Yahoo and Fastmail can.", "meta"), cancel);
+    return;
+  }
   if (got.provider === "gmail") {
     box.append(el("p", "That's a Gmail address, so it connects with Sign in with Google.", "meta"));
     const row = el("div", null, "row");
@@ -1416,13 +1420,17 @@ async function showProvider(box, address, got, close) {
     box.append(el("p", `Who runs the mail for ${address}?`, "meta"));
     const row = el("div", null, "row");
     for (const x of list.filter((y) => !y.unsupported)) {
-      row.append(button(x.name, () => showProvider(box, address, { provider: x.id }, close)));
+      row.append(button(x.name, () => showProvider(box, address, { provider: x.id }, close, extra)));
     }
     box.append(row, el("p", "Other providers can't be reached from Discreto's sealed server yet.", "meta"), cancel);
     return;
   }
   box.append(el("strong", p.name));
   if (p.note) box.append(el("p", p.note, "meta"));
+  if (p.auth === "microsoft" && extra) {
+    box.append(el("p", "Outlook can't be added as a second mailbox yet.", "meta"), cancel);
+    return;
+  }
   if (p.auth === "microsoft") {
     const row = el("div", null, "row");
     if (!me?.mailbox?.microsoft) {
@@ -1463,9 +1471,9 @@ async function showProvider(box, address, got, close) {
     go.disabled = true;
     go.textContent = "Checking...";
     try {
-      const out = await api("/api/mailbox/connect", { method: "POST", body: { email: address, provider: p.id, password: pw.value } });
+      const out = await api("/api/mailbox/connect", { method: "POST", body: { email: address, provider: p.id, password: pw.value, extra } });
       pw.value = "";
-      showToast(`${p.name} connected: ${out.email}.`);
+      showToast(`${p.name} connected: ${out.added || out.email}.`);
       close();
       await loadMe();
       if (!$("tab-settings")?.hidden) loadSettings();
@@ -1931,10 +1939,28 @@ async function loadSettings() {
     });
     mailActs.append(off);
   }
+  // More mailboxes beside the first one (iCloud, Yahoo, Fastmail), each with its own Remove.
+  const extras = setup.accounts || [];
+  if (gm.connected && extras.length < (setup.accounts_max ?? 5)) {
+    mailActs.append(button("Add another account", () => {
+      mailActs.hidden = true;
+      mailboxFlow(mailBox, () => { mailBox.hidden = true; mailActs.hidden = false; }, true);
+    }, "link"));
+  }
   const mailCell = el("div");
   mailCell.append(mailActs, mailBox);
   checks.append(checkRow(gm.connected, mb.name || "Mail", gm.connected
     ? `${gm.email || "Connected"} · ${gm.changes ? "can sort and tidy, with your approval" : "read only"} · via ${gm.via}` : "Not connected", mailCell));
+  for (const x of extras) {
+    const off = button("Remove", () => {}, "link");
+    armTwoTaps(off, "Tap again to remove", async () => {
+      try { await api(`/api/mailbox/extra/${encodeURIComponent(x.tag)}`, { method: "DELETE" }); showToast(`${x.email} removed.`); }
+      catch (err) { showToast(err.message); }
+      await loadMe();
+      loadSettings();
+    });
+    checks.append(checkRow(true, x.name || "Mail", `${x.email} · can sort and tidy, with your approval · via app password`, off));
+  }
   const storageOk = setup.storage === "unlocked";
   checks.append(checkRow(storageOk, "Encrypted storage",
     storageOk ? "Unlocked" : setup.storage === "locked" ? "Locked: unlock it to use Discreto" : setup.storage || "Unknown"));
@@ -4272,7 +4298,9 @@ function cardItem(c) {
   if (c.action) top.append(chip(c.action === "Draft reply" ? "Reply" : c.action, "kind k-label"));
   top.append(el("strong", c.title, "card-title"));
   const from = c.sender_name || c.sender;
-  li.append(top, el("div", c.body), el("div", `${from ? `From ${from}` : "From new mail"} · ${since(c.created)}`, "meta"));
+  // With more than one mailbox, the card says which one the email is in.
+  const inBox = c.account ? ` · in ${c.account}` : "";
+  li.append(top, el("div", c.body), el("div", `${from ? `From ${from}` : "From new mail"}${inBox} · ${since(c.created)}`, "meta"));
   const actions = el("div", null, "actions");
   const more = el("div", null, "actions card-more");
   more.hidden = true;
