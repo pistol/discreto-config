@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Discreto: finishing Google sign-in</title>
+  <link rel="stylesheet" href="styles.css?v=58">
+</head>
+<body>
+<main class="doc">
+  <h1>Finishing your Google sign-in</h1>
+  <p id="msg">Taking you back to Discreto.</p>
+</main>
+<!-- Google sends people back here, on Discreto's own domain, so its consent screen can show
+     Discreto's name and privacy page. This page only passes Google's one-time code to the
+     enclave, which needs its own secret and PKCE verifier to use it. location.replace keeps
+     the code out of the browser history. -->
+<script type="module" src="google-callback.js?v=1"></script>
+</body>
+</html>

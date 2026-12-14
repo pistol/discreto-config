@@ -298,8 +298,11 @@ details.thought[open] summary::before { transform: rotate(90deg); }
 }
 
 /* Model picker */
-.model-pick { position: relative; }
-.model-trigger { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 6px 8px; font-size: 14px; color: var(--fg2); border-radius: 10px; }
+.model-pick { position: relative; min-width: 0; }
+/* One line whatever the model's name, so the icons beside it never move. */
+.model-trigger { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 6px 8px; font-size: 14px; color: var(--fg2); border-radius: 10px; max-width: 100%; white-space: nowrap; }
+#model-trigger-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.model-trigger .chev { flex: none; }
 .model-trigger:hover { background: var(--canvas); }
 .model-trigger .chev { width: 14px; height: 14px; transition: transform .15s; }
 .model-trigger[aria-expanded="false"] .chev { transform: rotate(180deg); }
