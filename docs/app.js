@@ -18,7 +18,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.116";
+const PAGE_VERSION = "0.0.117";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -1912,6 +1912,11 @@ async function loadSettings() {
   mailBox.hidden = true;
   const mailActs = el("div", null, "row");
   if (!gm.connected && !owner && me?.gmail?.can_connect) mailActs.append(button("Connect Gmail", () => $("gs-connect").click(), "primary"));
+  // The owner's Gmail sign-in moves off Tinfoil's secret store onto the encrypted volume.
+  if (owner && me?.gmail?.can_move) {
+    mailActs.append(el("p", "Your Gmail sign-in is kept in Tinfoil's secret store, which Tinfoil's systems can read. Sign in with Google once to keep it only on your encrypted storage.", "meta"));
+    mailActs.append(button("Sign in with Google", () => $("gs-connect").click(), "primary"));
+  }
   mailActs.append(button(gm.connected ? "Use another email" : "Connect email", () => {
     mailActs.hidden = true;
     mailboxFlow(mailBox, () => { mailBox.hidden = true; mailActs.hidden = false; });
