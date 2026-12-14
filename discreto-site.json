@@ -5,12 +5,14 @@
   "org": "discreto",
   "instance": "app",
   "digest": "sha256:0149b5b3fb0399663c1f639e048e0b8686199f6496653de05e7886fd4c367a82",
-  "google": true,
+  "google": false,
   "idle": true,
   "venice": true,
   "phala": true,
   "freeze": true,
   "container_id": "4b4989ce-7a75-4977-9436-010a64c701de",
   "idle_minutes": 60,
-  "web_domain": "discreto.valentin.pistol.net"
+  "web_domain": "discreto.valentin.pistol.net",
+  "mail_secret": false,
+  "google_callback_on_web": false
 }
