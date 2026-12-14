@@ -351,9 +351,15 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     const dv = deviceVoice();
     const synth = globalThis.speechSynthesis;
     if (!dv || !synth || !text.trim()) return;
+    // Only voices that run on this device. Some browsers (Chrome's "Google" voices) send the
+    // words to a server to be spoken, and so may the browser's default voice, so always name
+    // an on-device voice and say nothing aloud when there is none; the reply stays in the chat.
+    const local = synth.getVoices().filter((x) => x.localService === true);
+    const lang = (navigator.language || "en").slice(0, 2).toLowerCase();
+    const v = local.find((x) => x.name === dv.name) || local.find((x) => x.lang?.toLowerCase().startsWith(lang));
+    if (!v) return;
     const u = new SpeechSynthesisUtterance(text);
-    const v = synth.getVoices().find((x) => x.name === dv.name);
-    if (v) { u.voice = v; u.lang = v.lang; }
+    u.voice = v; u.lang = v.lang;
     u.rate = Math.min(2, Math.max(0.5, Number(dv.rate) || 1));
     const t = turn;
     const node = { stop: () => synth.cancel(), onended: null };

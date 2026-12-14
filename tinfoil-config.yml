@@ -44,8 +44,8 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:b1f7e14671ad2e626be94dfa7f8d809fdecf77f1cf3f1895cc52ac35198695c5"
-    command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
+    image: "ghcr.io/pistol/discreto@sha256:badc0b434ed1077654d349219bb4991076ebe80a0fd6df917cda2d6b1e063a6d"
+    command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3", "--no-access-log"]
     networks: [internal, mail]
     env:
       - AGENT_URL: "http://agent:8001"
@@ -79,8 +79,8 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:b1f7e14671ad2e626be94dfa7f8d809fdecf77f1cf3f1895cc52ac35198695c5"
-    command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001"]
+    image: "ghcr.io/pistol/discreto@sha256:badc0b434ed1077654d349219bb4991076ebe80a0fd6df917cda2d6b1e063a6d"
+    command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     networks: [internal, inference]
     env:
       - BROKER_URL: "http://broker:8000"

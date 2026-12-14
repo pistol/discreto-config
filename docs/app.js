@@ -14,11 +14,11 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=5";
+import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.115";
+const PAGE_VERSION = "0.0.116";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -152,13 +152,15 @@ let lastSkewSession = null; // the last session's clock reading, kept after it e
 function endSession() {
   const s = session;
   session = null;
-  if (s && client) signedFetch(s, "/api/session/end", "POST", null).catch(() => {});
+  if (s && client) signedFetch(s, "/api/session/end", "POST", enc.encode("{}")).catch(() => {});
 }
 
 async function apiCall(path, { method = "GET", body, quiet = false } = {}) {
   // Reads go inside an encrypted POST; the reply is the read's own status and body.
   if (method === "GET") ({ path, method, body } = readRequest(path));
-  const bytes = body ? enc.encode(JSON.stringify(body)) : null;
+  // Always send a body: the Tinfoil SDK encrypts only requests that have one, and leaves
+  // the reply to a body-less request unencrypted too.
+  const bytes = enc.encode(JSON.stringify(body ?? {}));
   let res, detail;
   try {
     res = await signedFetch(await ensureSession(), path, method, bytes);
@@ -3850,12 +3852,14 @@ function voiceDevicePick() {
 }
 
 // Voices on this device in the page's language, the better (Premium, Enhanced) ones first.
+// Only voices that run on the device itself: Chrome's "Google" voices send the words to
+// Google's servers, so they are left out.
 function deviceVoices() {
   const synth = globalThis.speechSynthesis;
   if (!synth) return [];
   const lang = (navigator.language || "en").slice(0, 2).toLowerCase();
   const rank = (v) => (/premium/i.test(v.name) ? 0 : /enhanced/i.test(v.name) ? 1 : 2);
-  return synth.getVoices().filter((v) => v.lang?.toLowerCase().startsWith(lang))
+  return synth.getVoices().filter((v) => v.localService === true && v.lang?.toLowerCase().startsWith(lang))
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
@@ -5487,8 +5491,15 @@ function modelFacts(call) {
   }
   if (route === "tinfoil") {
     const steps = Object.values(a.steps || {});
-    const ok = a.verified && steps.length && steps.every((x) => x === "success" || x === "skipped");
-    const repo = a.repo || "tinfoilsh/confidential-model-router";
+    // SDK 0.16 reports "passed"; 0.15 reported "success". A check where every step was only
+    // skipped checked nothing, so at least one step must have passed.
+    const passed = (x) => x === "success" || x === "passed";
+    const ok = a.verified && steps.length && steps.every((x) => passed(x) || x === "skipped") && steps.some(passed);
+    const repo = a.repo || "unknown";
+    const registry = a.trust === "registry";
+    const codeLink = repo === "unknown" ? "" : registry
+      ? `https://registry.tinfoil.sh/${repo.split("@")[0]}`
+      : a.release ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(a.release)}` : `https://github.com/${repo}`;
     return {
       ok, name, route,
       lead: `${name} answered on Tinfoil. Before sending, Discreto checked Tinfoil's router enclave. The router checks the model's enclave before forwarding, and that enclave checks its NVIDIA GPUs at boot.`,
@@ -5500,8 +5511,8 @@ function modelFacts(call) {
         ["GPU", "NVIDIA, checked at boot by the model enclave (per Tinfoil)"],
         ["Router", a.router],
         ["Router hardware", a.platform],
-        ["Router code", a.release ? `${repo} ${a.release}` : repo,
-          a.release ? `https://github.com/${repo}/releases/tag/${encodeURIComponent(a.release)}` : `https://github.com/${repo}`],
+        ["Router code", a.release ? `${repo} ${a.release}` : repo, codeLink],
+        ["Vouched for by", registry ? "Tinfoil's public config registry" : a.trust === "repo" ? "GitHub release (older check)" : ""],
         ["Checked", atTime(a.verified_at)],
         ["Checked by", a.verifier ? `Tinfoil SDK ${a.verifier}, inside Discreto` : ""],
         ["How it chains", "Tinfoil's attestation docs", "https://docs.tinfoil.sh/verification/attestation-architecture"],
@@ -5510,8 +5521,8 @@ function modelFacts(call) {
   }
   if (route === "venice") {
     return {
-      ok: Boolean(call.attestation), name, route,
-      lead: `${name} answered on Venice, encrypted end to end. Discreto checked Venice's Intel TDX quote and that the model's key was made in that enclave. Discreto doesn't check the NVIDIA GPU evidence on this route.`,
+      ok: Boolean(call.attestation) && a.nonce_bound !== false, name, route,
+      lead: `${name} answered on Venice, encrypted end to end. Discreto checked Venice's Intel TDX quote and that the model's key was made in that enclave. Venice doesn't publish the code its enclave runs, so Discreto can't check which code read your message, and it doesn't check the NVIDIA GPU evidence on this route.`,
       key: ["Model key binding", a.key_binding],
       rows: [
         ["Model", name],
@@ -5526,7 +5537,7 @@ function modelFacts(call) {
   }
   const ident = Object.entries(a).filter(([k, v]) => typeof v === "string" && !["provider", "host", "keyset_digest", "tcb_status"].includes(k)).slice(0, 6);
   return {
-    ok: Boolean(call.attestation), name, route,
+    ok: Boolean(call.attestation) && a.nonce_bound !== false, name, route,
     lead: `${name} answered on Phala. Discreto checked the gateway's Intel TDX quote and pinned code. The gateway checks the NVIDIA GPU host and signs a receipt saying so, which Discreto checks.`,
     key: ["Gateway keyset digest", a.keyset_digest],
     rows: [
@@ -5548,7 +5559,7 @@ function modelSection() {
   const sec = el("details", null, "vd-sec");
   sec.open = true;
   const sum = el("summary");
-  sum.append(el("span", "Model is attested", "vd-sec-t"));
+  sum.append(el("span", "Model check", "vd-sec-t"));
   sec.append(sum);
   if (!call) {
     sum.append(el("span", "·", "vd-mark"));
