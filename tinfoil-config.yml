@@ -1,5 +1,5 @@
 # Throwaway disk tear test: no secrets, no internet, a scratch volume and a throwaway key.
-cvm-version: 0.14.18
+cvm-version: 0.14.20
 cpus: 2
 memory: 8192
 networks:
@@ -11,8 +11,8 @@ containers:
     networks: [internal]
     env:
       - JT_KEY: "w9t/oFWCcMPoV0W9BGeKs9oBPP5wO/tw1FkqZX75CL0="
-      - JT_HARD: "0"
-      - JT_ALLOW_INIT: "1"
+      - JT_HARD: "1"
+      - JT_ALLOW_INIT: "0"
       - JT_WRITE: "1"
     persistent_volumes: ["workspace:/persist"]
     tmpfs:
