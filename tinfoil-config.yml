@@ -11,7 +11,7 @@ containers:
     networks: [internal]
     env:
       - JT_KEY: "lC7yMWhPLmQv5iREnvFmvWA9ktdEPvfIdYZph8wqRuw="
-      - JT_HARD: "1"
+      - JT_HARD: "0"
       - JT_ALLOW_INIT: "1"
       - JT_WRITE: "1"
     persistent_volumes: ["workspace:/persist"]
