@@ -12,7 +12,10 @@ function el(tag, cls) {
 }
 
 // Underscore emphasis is left out on purpose so snake_case names stay intact.
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*)/;
+// A link target may hold one level of balanced parentheses, as Wikipedia links do.
+const LINK_URL = String.raw`(?:[^()\s]|\([^()\s]*\))+`;
+const INLINE = new RegExp(String.raw`(\*\*[^*]+\*\*|` + "`[^`]+`" + String.raw`|\[[^\]]+\]\(${LINK_URL}\)|\*[^*\s][^*]*\*)`);
+const LINK = new RegExp(String.raw`^\[([^\]]+)\]\((${LINK_URL})\)$`);
 
 function inline(parent, text) {
   let rest = text;
@@ -26,7 +29,7 @@ function inline(parent, text) {
     } else if (tok.startsWith("`")) {
       const c = el("code"); c.textContent = tok.slice(1, -1); parent.append(c);
     } else if (tok.startsWith("[")) {
-      const lm = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
+      const lm = tok.match(LINK);
       let url = null;
       try { url = new URL(lm[2]); } catch { url = null; }
       if (url && url.protocol === "https:") {
@@ -51,7 +54,7 @@ const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").m
 
 export function renderMarkdown(text) {
   const root = el("div", "md");
-  const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
+  const lines = String(text).replace(/\r\n?|[\u2028\u2029\u0085]/g, "\n").split("\n");
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
@@ -96,6 +99,11 @@ export function renderMarkdown(text) {
     if (bullet.test(line) || numbered.test(line)) {
       const re = bullet.test(line) ? bullet : numbered;
       const list = el(re === bullet ? "ul" : "ol");
+      if (re === numbered) {
+        // A list split by a blank line or a note keeps counting from its own first number.
+        const start = parseInt(line.match(/\d+/)[0], 10);
+        if (start > 1) list.start = start;
+      }
       while (i < lines.length && re.test(lines[i])) {
         const li = el("li"); inline(li, lines[i].match(re)[1]); list.append(li); i++;
       }
@@ -106,6 +114,10 @@ export function renderMarkdown(text) {
     const para = [];
     while (i < lines.length && lines[i].trim() && !/^\s*(```|#{1,6}\s|[-*+]\s|\d+[.)]\s)/.test(lines[i])
            && !(isTableRow(lines[i]) && i + 1 < lines.length && isTableSep(lines[i + 1]))) {
+      para.push(lines[i].trim()); i++;
+    }
+    if (!para.length) {
+      // A line the patterns above didn't take: show it as text rather than stall.
       para.push(lines[i].trim()); i++;
     }
     const p = el("p");

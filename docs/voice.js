@@ -156,17 +156,24 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     // Safari: play and record together, on the speaker, with the mic's echo cancelling on.
     if (navigator.audioSession) { try { navigator.audioSession.type = "play-and-record"; } catch { /* older */ } }
     const AC = window.AudioContext || window.webkitAudioContext;
-    ctx = new AC();
-    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+    const mine = ctx = new AC();
+    // Closed while the microphone prompt was up (a second tap on the mic): stop quietly.
+    const gone = () => { const e = new Error("Voice closed."); e.closed = true; return e; };
+    if (mine.state === "suspended") await mine.resume().catch(() => {});
+    if (ctx !== mine) throw gone();
+    let got;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      got = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     } catch (err) {
+      if (ctx !== mine) throw gone();
       close();
       throw new Error(err?.name === "NotAllowedError"
         ? "Discreto needs the microphone. Allow it for this page, then try again."
         : "Couldn't open the microphone.");
     }
+    if (ctx !== mine) { got.getTracks().forEach((t) => t.stop()); throw gone(); }
+    stream = got;
     src = ctx.createMediaStreamSource(stream);
     proc = ctx.createScriptProcessor(FRAME, 1, 1);
     sink = ctx.createGain();

@@ -95,6 +95,7 @@ ul.item-list > li:last-child { border-bottom: 0; }
 .f-match { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; word-break: break-word; }
 ul.item-list .chips { margin-top: 4px; }
 button.link { border: 0; padding: 6px 0; text-decoration: underline; font-size: 14px; }
+.msg.pending .stop-turn { font-size: 13px; color: var(--muted); }
 button.primary { font-weight: 600; background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 :is(#approvals, .plan-cards) details { margin-top: 8px; font-size: 13px; }
 :is(#approvals, .plan-cards) details summary { cursor: pointer; color: var(--muted); }
@@ -744,6 +745,7 @@ body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 .file-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 4px 6px 4px 4px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--canvas); font-size: 13px; color: var(--fg2); }
 .file-chip img { width: 32px; height: 32px; object-fit: cover; border-radius: 6px; }
+.file-chip.reading { padding: 6px 10px; color: var(--muted, inherit); }
 .file-chip .ico { width: 18px; height: 18px; margin: 0 4px; }
 .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .file-x { width: 24px; height: 24px; padding: 0; }
@@ -836,3 +838,9 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 .memimp-list li input { margin-top: 3px; flex: none; width: 18px; height: 18px; }
 .memimp-list li .meta { font-size: 12px; }
 .memimp-list li.blocked { color: var(--muted); }
+/* Settings: default personality. One column on phones, two where there's room. */
+.style-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 6px; margin-top: 8px; }
+.style-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; cursor: pointer; }
+.style-opt .meta { font-size: 13px; }
+.style-opt.on { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+.style-opt.on .meta { color: inherit; opacity: 0.8; }

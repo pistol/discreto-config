@@ -8,7 +8,7 @@
 // which builds DOM nodes the same way.
 import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=4"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
-import { renderMarkdown } from "./markdown.js?v=3";
+import { renderMarkdown } from "./markdown.js?v=4";
 import { generationCheck } from "./rollback.js?v=1";
 import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=1";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
@@ -16,11 +16,11 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=6";
+import { createVoice, timingLine, transcript } from "./voice.js?v=7";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.127";
+const PAGE_VERSION = "0.0.128";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -157,7 +157,7 @@ function endSession() {
   if (s && client) signedFetch(s, "/api/session/end", "POST", enc.encode("{}")).catch(() => {});
 }
 
-async function apiCall(path, { method = "GET", body, quiet = false } = {}) {
+async function apiCall(path, { method = "GET", body, quiet = false, signal } = {}) {
   // Reads go inside an encrypted POST; the reply is the read's own status and body.
   if (method === "GET") ({ path, method, body } = readRequest(path));
   // Always send a body: the Tinfoil SDK encrypts only requests that have one, and leaves
@@ -165,12 +165,15 @@ async function apiCall(path, { method = "GET", body, quiet = false } = {}) {
   const bytes = enc.encode(JSON.stringify(body ?? {}));
   let res, detail;
   try {
-    res = await signedFetch(await ensureSession(), path, method, bytes);
+    const used = await ensureSession();
+    res = await signedFetch(used, path, method, bytes, signal);
     detail = await detailOf(res);
-    // After a restart, or when the session ran out: sign in again, once.
+    // After a restart, or when the session ran out: sign in again, once. Calls made side by
+    // side all see the old session run out; only the first one drops it, so they share one
+    // new sign-in instead of each opening (and throwing away) another.
     if (detail === "session expired") {
-      session = null;
-      res = await signedFetch(await ensureSession(), path, method, bytes);
+      if (session === used) session = null;
+      res = await signedFetch(await ensureSession(), path, method, bytes, signal);
       detail = await detailOf(res);
     }
   } catch (err) {
@@ -261,7 +264,10 @@ function teleFlush() {
   tele.timer = null;
   if (!session || (!tele.calls.length && !tele.errors.length && !tele.load)) return;
   // A server before v0.0.71 has no telemetry route and counts even a refused call as use.
-  if (!teleServerOk()) { tele.calls.length = 0; tele.errors.length = 0; tele.load = null; return; }
+  const ok = teleServerOk();
+  // Version not known yet (signing in again after a restart): keep the queue for the next flush.
+  if (ok === null) { teleSoon(); return; }
+  if (!ok) { tele.calls.length = 0; tele.errors.length = 0; tele.load = null; return; }
   const body = { calls: tele.calls.splice(0), errors: tele.errors.splice(0) };
   if (tele.load) { body.load = tele.load; tele.load = null; }
   apiCall("/api/telemetry", { method: "POST", body, quiet: true }).catch(() => {}); // a flush cut off by a lock is no restart
@@ -269,7 +275,7 @@ function teleFlush() {
 
 function teleServerOk() {
   const v = String(runInfo?.version || "").split(".").map(Number);
-  if (v.length !== 3 || v.some(isNaN)) return false;   // not known yet: wait, don't guess
+  if (v.length !== 3 || v.some(isNaN)) return null;    // not known yet: wait, don't guess
   return v[0] > 0 || v[1] > 0 || v[2] >= 71;
 }
 
@@ -297,7 +303,8 @@ function watchRestart(words = UNREACHABLE_BANNER) {
   // stopped. Offline (the shuttle, a locked phone) never counts: the clock restarts.
   let t0 = Date.now();
   restartWatch = setInterval(async () => {
-    if (!navigator.onLine) { t0 = Date.now(); return; }
+    // Offline or in the background: no checks, and the two-minute clock starts again.
+    if (!navigator.onLine || document.hidden) { t0 = Date.now(); return; }
     const up = await isUp();
     if (!restartWatch || (!up && Date.now() - t0 < 120000)) return;
     clearInterval(restartWatch);
@@ -459,6 +466,7 @@ async function start() {
   else { offerPasskey(); offerGithub(); saveVault(); }
   loadHeader();
   loadModels();
+  loadStyles();
   // Started again after a sign-out, which stopped the badge timer.
   badgeTimer ||= setInterval(() => { if (document.visibilityState === "visible") refreshBadges(); }, 60000);
   if (started) return;
@@ -500,18 +508,17 @@ function checkPageVersion(server) {
 
 async function loadHeader() {
   const parts = [];
-  runInfo = {};
-  try {
-    const v = await api("/api/version");
-    runInfo.version = v.version;
-    runInfo.started = v.started;
+  const info = {};
+  // Both asked at once; the old details stay until the new ones are in.
+  const [v, i] = await Promise.all([api("/api/version").catch(() => null), api("/api/idle").catch(() => null)]);
+  if (v) {
+    info.version = v.version;
+    info.started = v.started;
     checkPageVersion(v.version);
     parts.push(`Discreto v${v.version}`, `running since ${since(v.started)}`);
-  } catch {}
-  try {
-    const i = await api("/api/idle");
-    if (i.enabled) { runInfo.idleMinutes = i.minutes; parts.push(`stops after ${i.minutes} minutes without use`); }
-  } catch {}
+  }
+  if (i?.enabled) { info.idleMinutes = i.minutes; parts.push(`stops after ${i.minutes} minutes without use`); }
+  runInfo = info;
   $("idle-note").textContent = parts.join(" · ");
   refreshBadges();
 }
@@ -644,7 +651,7 @@ function showStoppedPage() {
 }
 async function recheckStopped() {
   // Not while Start runs: that flow signs in by itself once Discreto is up.
-  if ($("stopped").hidden || !navigator.onLine || $("start-btn").disabled) return;
+  if ($("stopped").hidden || !navigator.onLine || document.hidden || $("start-btn").disabled) return;
   if (!(await isUp()) || $("stopped").hidden || $("start-btn").disabled) return;
   clearInterval(stoppedPoll);
   stoppedPoll = null;
@@ -787,7 +794,7 @@ $("start-form").addEventListener("submit", async (e) => {
 function watchReachable() {
   clearInterval(stoppedPoll);
   stoppedPoll = setInterval(async () => {
-    if ($("start-btn").disabled || !(await isUp())) return;
+    if ($("start-btn").disabled || document.hidden || !(await isUp())) return;
     clearInterval(stoppedPoll);
     stoppedPoll = null;
     if (startSecrets) await resumeAfterStart(startSecrets);
@@ -1127,7 +1134,7 @@ function showMemberStopped() {
   $("stopped").hidden = false;
   noteNetwork();
   clearInterval(stoppedPoll);
-  stoppedPoll = setInterval(async () => { if (await isUp()) location.reload(); }, 20000);
+  stoppedPoll = setInterval(async () => { if (!document.hidden && (await isUp())) location.reload(); }, 20000);
 }
 
 // An encrypted call before any sign-in, for the invite and an unlock after a restart.
@@ -1932,6 +1939,38 @@ async function loadSettings() {
   const acctFacts = [["Signs in with", owner ? "Access token, kept with your passkey" : "Your passkey"]];
   if (!owner && s.joined) acctFacts.push(["Joined", since(s.joined)]);
   body.append(section("Account", acct, factsList(acctFacts)));
+
+  // Personality: how Discreto talks in new chats. A chat can still pick another.
+  const styleBox = el("div", null, "style-pick");
+  styleBox.setAttribute("role", "radiogroup");
+  styleBox.setAttribute("aria-label", "Default personality");
+  const paintStyles = () => {
+    styleBox.replaceChildren();
+    for (const st of styleList) {
+      const b = el("button", null, `style-opt${st.id === styleDefault ? " on" : ""}`);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(st.id === styleDefault));
+      b.append(el("strong", st.name), el("span", st.detail || "", "meta"));
+      b.addEventListener("click", async () => {
+        if (st.id === styleDefault) return;
+        try {
+          const got = await api("/api/me/style", { method: "PUT", body: { style: st.id } });
+          styleDefault = got.style || st.id;
+          if (!stylePicked && !$("messages").querySelector(".msg")) styleId = styleDefault;
+          paintStyles();
+          showChatHead();
+          showToast(`New chats start as ${st.name}.`);
+        } catch (err) { showToast(err.message); }
+      });
+      styleBox.append(b);
+    }
+  };
+  if (!styleList.length) await loadStyles();
+  if (styleList.length) {
+    paintStyles();
+    body.append(section("Personality", el("p", "How Discreto talks in new chats. You can switch in any chat from the person button.", "meta"), styleBox));
+  }
   if (!owner && s.owner_sees) {
     body.lastChild.append(el("p", `Whoever invited you sees usage counts: ${s.owner_sees.join(", ")}. `
       + "Never what you ask, what Discreto answers, or your mail.", "meta"));
@@ -2399,6 +2438,33 @@ let incogTurns = [];   // [{ role, content }]
 // A persona steers one chat from its first message (Financial advisor, Tax expert). It is picked
 // before the first message and kept with the conversation; an incognito chat keeps it here only.
 let personaId = "general";
+// A personality sets how Discreto talks and approaches things (Chief of staff, Straight to it,
+// Devil's advocate...). New chats start with the person's default from Settings; a chat can pick
+// another at any point, and the broker keeps that pick with the conversation.
+let styleList = [];          // [{ id, name, detail }] from /api/me/style
+let styleDefault = "chief";  // the person's pick in Settings
+let styleId = "chief";       // this chat's
+let stylePicked = false;     // picked in this chat, so a late default doesn't replace it
+const styleName = (id) => styleList.find((s) => s.id === id)?.name || "";
+const knownStyle = (id) => styleList.some((s) => s.id === id);
+// The browser's time zone, so Discreto knows today's date where the person is. Sent only when
+// it looks like a zone name, so an odd value can't make the broker refuse the message.
+const TZ_OK = /^[A-Za-z0-9_+\-/]{1,64}$/;
+function userTz() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === "string" && TZ_OK.test(tz) ? tz : null;
+  } catch { return null; }
+}
+async function loadStyles() {
+  try {
+    const got = await api("/api/me/style", { quiet: true });
+    if (Array.isArray(got?.styles)) styleList = got.styles;
+    if (typeof got?.style === "string") styleDefault = got.style;
+  } catch { return; }
+  if (!chatId && !stylePicked) styleId = styleDefault;
+  showChatHead();
+}
 try {
   const kept = JSON.parse(sessionStorage.getItem(CHAT_KEY)) || {};
   chatId = typeof kept.chatId === "string" ? kept.chatId : null;
@@ -3195,6 +3261,25 @@ function dropTurn(turn) {
   saveChat();
 }
 
+// Stop under a running reply: Discreto ends the turn at its next step and keeps what it did, so
+// "carry on" picks up from there. A model call already under way finishes first.
+function stopButton(turn) {
+  const b = button("Stop", async () => {
+    b.disabled = true;
+    b.textContent = "Stopping…";
+    try {
+      const out = await api("/api/chat/stop", { method: "POST", body: { turn } });
+      if (!out.stopping) b.textContent = "Finishing…";
+    } catch (err) {
+      b.disabled = false;
+      b.textContent = "Stop";
+      showToast(err.status === 404 ? "This Discreto can't stop a reply yet." : `Couldn't stop it: ${err.message}`);
+    }
+  }, "link stop-turn");
+  b.setAttribute("aria-label", "Stop this reply");
+  return b;
+}
+
 async function sendChat(message, files = takeAttachments(), { spoken = false } = {}) {
   addMessage("user", message, { files });
   const sent = files.map(({ name, type, data }) => ({ name, type, data }));
@@ -3208,15 +3293,15 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
-  pendingMsg.append(steps.node);
+  pendingMsg.append(steps.node, stopButton(turn));
   $("messages").append(pendingMsg);
   scrollToEnd();
   const unfollow = followTurn(turn, steps);
   let resumed = false;
   try {
     const body = incog
-      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId, attachments: sent, ...(spoken ? { spoken } : {}) }
-      : { message, ...(spoken ? { spoken } : {}), chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, attachments: sent };
+      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId, ...styleBody(), attachments: sent, ...(spoken ? { spoken } : {}) }
+      : { message, ...(spoken ? { spoken } : {}), chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, ...styleBody(), attachments: sent };
     const out = await api("/api/chat", { method: "POST", body });
     unfollow();
     pendingMsg.remove();
@@ -3270,7 +3355,8 @@ function showChatHead() {
   const head = $("chat-head");
   head.replaceChildren();
   head.classList.toggle("incog", incognito);
-  const who = personaId !== "general" ? personaName(personaId) : "";
+  const who = [styleId !== styleDefault ? styleName(styleId) : "", personaId !== "general" ? personaName(personaId) : ""]
+    .filter(Boolean).join(" · ");
   const k = (first) => el("span", [first, who].filter(Boolean).join(" · "), "chat-head-k");
   if (incognito) {
     head.hidden = false;
@@ -3280,7 +3366,7 @@ function showChatHead() {
   const about = chatAbout?.text || (chatId && chatTitle);
   if (!about && who) {
     head.hidden = false;
-    head.append(el("span", "Persona", "chat-head-k"), el("span", who, "chat-head-t"));
+    head.append(el("span", "This chat", "chat-head-k"), el("span", who, "chat-head-t"));
     return;
   }
   head.hidden = !about;
@@ -3288,14 +3374,22 @@ function showChatHead() {
   head.append(k(chatAbout || currentAbout ? "About" : "Conversation"), el("span", about, "chat-head-t"));
 }
 
-// The persona picker, next to the conversations button, shown until the chat's first message.
+// The chat's picker, next to the conversations button: a personality (how Discreto talks, any
+// time in the chat) and, until the first message, an expert persona (Financial advisor, Tax expert).
 const personaList = () => (Array.isArray(offer?.personas) ? offer.personas : []);
 const personaName = (id) => personaList().find((p) => p.id === id)?.name || "";
+// What a message sends for the personality: the chat's pick when it's one Discreto offers.
+function styleBody() {
+  const tz = userTz();
+  return { ...(knownStyle(styleId) ? { style: styleId } : {}), ...(tz ? { tz } : {}) };
+}
 function paintPersona() {
   const b = $("persona-btn");
-  b.parentElement.hidden = !personaList().length || !!$("messages").querySelector(".msg");
-  b.classList.toggle("on", personaId !== "general");
-  const label = `Persona: ${personaName(personaId) || "General"}`;
+  const started = !!$("messages").querySelector(".msg");
+  b.parentElement.hidden = !styleList.length && (!personaList().length || started);
+  b.classList.toggle("on", personaId !== "general" || (knownStyle(styleId) && styleId !== styleDefault));
+  const parts = [styleName(styleId), personaId !== "general" ? personaName(personaId) : ""].filter(Boolean);
+  const label = `How Discreto talks: ${parts.join(", ") || "default"}`;
   b.title = label;
   b.setAttribute("aria-label", label);
 }
@@ -3303,18 +3397,24 @@ function closePersonaMenu() {
   $("persona-menu").hidden = true;
   $("persona-btn").setAttribute("aria-expanded", "false");
 }
+function pickRow(item, selected, onPick, note = "") {
+  const text = el("span", null, "m-text");
+  text.append(el("span", item.name + note, "m-name"), el("span", item.detail || "", "m-meta"));
+  return menuRow([text], { selected, onPick: () => { onPick(); closePersonaMenu(); showChatHead(); $("chat-input").focus(); } });
+}
 function openPersonaMenu() {
   const menu = $("persona-menu");
-  menu.replaceChildren(el("div", "Steer this chat", "m-head"));
-  for (const p of personaList()) {
-    const text = el("span", null, "m-text");
-    text.append(el("span", p.name, "m-name"), el("span", p.detail || "", "m-meta"));
-    menu.append(menuRow([text], { selected: p.id === personaId, onPick: () => {
-      personaId = p.id;
-      closePersonaMenu();
-      showChatHead();
-      $("chat-input").focus();
-    } }));
+  menu.replaceChildren();
+  if (styleList.length) {
+    menu.append(el("div", "Personality", "m-head"));
+    for (const st of styleList) {
+      menu.append(pickRow(st, st.id === styleId, () => { styleId = st.id; stylePicked = true; },
+        st.id === styleDefault ? " (default)" : ""));
+    }
+  }
+  if (personaList().length && !$("messages").querySelector(".msg")) {
+    menu.append(el("div", "Expert for this chat", "m-head"));
+    for (const p of personaList()) menu.append(pickRow(p, p.id === personaId, () => { personaId = p.id; }));
   }
   menu.hidden = false;
   placeMenu(menu, $("persona-btn"));
@@ -3397,11 +3497,15 @@ function rainCell(row, x, y) {
 
 function rainSize() {
   if (!rain) return;
-  const w = window.innerWidth, h = window.innerHeight;
+  const w = window.innerWidth;
+  // A phone's toolbars come and go while you scroll, which changes only the height. The canvas
+  // keeps the tallest height seen at this width, so that never wipes the rain or restarts it.
+  const h = w === rain.w ? Math.max(window.innerHeight, rain.h) : window.innerHeight;
   if (w === rain.w && h === rain.h) return;
   rain.w = w; rain.h = h;
   rain.canvas.width = w;
   rain.canvas.height = h;
+  rain.canvas.style.height = `${h}px`;
   const font = w < 600 ? 13 : 15;
   rain.step = font + 3;
   rain.atlas = rainAtlas(font, rain.step);
@@ -3527,6 +3631,8 @@ function stopRain() {
 function startChat(about = null, { incog = false } = {}) {
   setIncognito(incog && !about);
   personaId = "general";
+  styleId = styleDefault;
+  stylePicked = false;
   chatId = null;
   pendingTurn = null; // a turn left behind in another conversation isn't this one's
   usePick({});
@@ -3564,6 +3670,8 @@ async function openChat(id) {
   if (my !== openSeq) return false;
   setIncognito(false);
   personaId = typeof chat.persona === "string" ? chat.persona : "general";
+  styleId = typeof chat.style === "string" ? chat.style : styleDefault;
+  stylePicked = false;
   chatId = chat.id;
   usePick(pickFor(chat.id));
   chatAbout = null;
@@ -3597,7 +3705,7 @@ function resumeTurn(id, turn, prompt = "") {
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
-  pendingMsg.append(steps.node);
+  pendingMsg.append(steps.node, stopButton(turn));
   $("messages").append(pendingMsg);
   scrollToEnd();
   setThinking(true);
@@ -3753,9 +3861,12 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("pers
 // Decisions: what waits on you, asked in the chat with an option button each.
 // Picking an option runs the steps Discreto froze for it, which is your
 // approval, and sets the other options' steps aside.
+let decSeq = 0; // several loads can overlap: only the latest reply paints, so a pick never reappears
 async function loadDecisions() {
+  const seq = ++decSeq;
   let items = [];
   try { items = await api("/api/plan"); } catch { return; }
+  if (seq !== decSeq) return;
   let open = items.filter((i) => i.owner === "you" && i.status !== "done" && i.options?.length);
   const box = $("decisions");
   box.replaceChildren();
@@ -3865,8 +3976,14 @@ function autoGrow() {
   t.style.height = `${Math.min(t.scrollHeight, 240)}px`;
 }
 
-$("chat-form").addEventListener("submit", (e) => {
+let sendWaiting = false;
+$("chat-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (attachReading) {
+    if (sendWaiting) return;
+    sendWaiting = true;
+    try { await attachIdle; } finally { sendWaiting = false; }
+  }
   const input = $("chat-input");
   const message = input.value.trim();
   if (!message && !attachments.length) return;
@@ -3968,9 +4085,10 @@ function saveVoicePicks() {
 
 async function voiceSend(body, signal, path = "/api/voice/turn") {
   const bytes = enc.encode(JSON.stringify(body));
-  let res = await signedFetch(await ensureSession(), path, "POST", bytes, signal);
+  const used = await ensureSession();
+  let res = await signedFetch(used, path, "POST", bytes, signal);
   if (res.status === 401 && (await detailOf(res)) === "session expired") {
-    session = null;
+    if (session === used) session = null;
     res = await signedFetch(await ensureSession(), path, "POST", bytes, signal);
   }
   if (res.status === 401) throw new Error("Discreto didn't accept this sign-in. Reload the page and try again.");
@@ -4045,6 +4163,7 @@ async function openVoice() {
     await voice.open();
     if ($("voice-convo").checked) voice.listen();   // a conversation starts listening right away
   } catch (err) {
+    if (err.closed) return;   // closed again before the microphone opened
     showToast(err.signedOut ? "Sign in first to talk to Discreto." : err.message);
     closeVoice();
   }
@@ -4168,13 +4287,28 @@ async function readAttachment(file) {
   return { name, type, data, size: blob.size, thumb: `data:${type};base64,${data}` };
 }
 
-async function addAttachments(list) {
-  for (const file of Array.from(list || [])) {
-    if (attachments.length >= ATTACH_MAX) { showToast(`Up to ${ATTACH_MAX} files a message.`); break; }
-    try { attachments.push(await readAttachment(file)); } catch (err) { showToast(err.message); }
-  }
+// Files still being read (a big photo takes a moment on a phone). Send waits for them, so a
+// message never goes without a file you added, and the file never slips into the next one.
+let attachReading = 0;
+let attachIdle = Promise.resolve();
+function addAttachments(list) {
+  const files = Array.from(list || []);
+  if (!files.length) return attachIdle;
+  attachReading += files.length;
   paintAttachments();
-  $("chat-input").focus();
+  attachIdle = attachIdle.then(async () => {
+    for (const file of files) {
+      try {
+        if (attachments.length >= ATTACH_MAX) { showToast(`Up to ${ATTACH_MAX} files a message.`); continue; }
+        try { attachments.push(await readAttachment(file)); } catch (err) { showToast(err.message); }
+      } finally {
+        attachReading--;
+        paintAttachments();
+      }
+    }
+    $("chat-input").focus();
+  });
+  return attachIdle;
 }
 
 function takeAttachments() {
@@ -4209,8 +4343,9 @@ function fileChips(files, onRemove = null) {
 function paintAttachments() {
   const box = $("attach-row");
   box.replaceChildren();
-  box.hidden = !attachments.length;
+  box.hidden = !attachments.length && !attachReading;
   if (attachments.length) box.append(fileChips(attachments, (i) => { attachments.splice(i, 1); paintAttachments(); }));
+  if (attachReading) box.append(el("span", attachReading === 1 ? "Reading a file…" : `Reading ${attachReading} files…`, "file-chip reading"));
 }
 
 $("file-input").addEventListener("change", (e) => { addAttachments(e.target.files); e.target.value = ""; });
@@ -4308,17 +4443,31 @@ function snoozeTime(kind, date) {
   return t.getTime() / 1000;
 }
 
+// A redraw (opening Cards again, a reconnect) keeps the row of a card you just acted on, so an
+// Archive still counting down, or the Undo after it, isn't lost with the old row.
+const CARD_KEEP_MS = 120000;
+function keptCardRows(list) {
+  const keep = new Map();
+  for (const li of list.children) {
+    const id = li.dataset?.card;
+    if (!id) continue;
+    if (li.dataset.acting || (li.dataset.touched && Date.now() - Number(li.dataset.touched) < CARD_KEEP_MS)) keep.set(id, li);
+  }
+  return keep;
+}
+
 async function loadCards() {
   const list = $("cards");
   const cards = await api("/api/cards");
-  list.replaceChildren();
-  const open = cards.filter((c) => c.status === "open");
-  if (!open.length) list.append(el("li", "Nothing needs you right now.", "meta"));
-  for (const c of open) list.append(cardItem(c));
+  const keep = keptCardRows(list);
+  const rows = cards.filter((c) => c.status === "open" || keep.has(c.id)).map((c) => keep.get(c.id) || cardItem(c));
+  list.replaceChildren(...rows);
+  if (!rows.length) list.append(el("li", "Nothing needs you right now.", "meta"));
 }
 
 function cardItem(c) {
   const li = el("li", null, "card");
+  li.dataset.card = c.id;
   const top = el("div", null, "card-top");
   // Older cards said "Draft reply", but Discreto never drafts mail: the reply is yours to write.
   if (c.action) top.append(chip(c.action === "Draft reply" ? "Reply" : c.action, "kind k-label"));
@@ -4341,6 +4490,8 @@ function cardItem(c) {
   const busy = (on) => { for (const b of li.querySelectorAll(".actions button")) b.disabled = on; };
   const show = (...nodes) => { panel.replaceChildren(...nodes); panel.hidden = !nodes.length; };
   const covered = (...rows) => {
+    // Remember when the card was last acted on; an empty cover means it's back as it was.
+    if (rows.length) li.dataset.touched = String(Date.now()); else delete li.dataset.touched;
     cover.replaceChildren(...rows.map((r) => { const row = el("div", null, "cover-row"); row.append(...r); return row; }));
     cover.hidden = !rows.length;
     li.classList.toggle("covered", rows.length > 0);
@@ -4349,7 +4500,7 @@ function cardItem(c) {
   };
   const fail = (err) => { covered(); busy(false); show(el("p", `Couldn't do that: ${err.message}`, "error")); };
   // Done with for good: the card's own buttons go, and anything shown next goes in the panel.
-  const settle = () => { covered(); actions.hidden = true; more.hidden = true; };
+  const settle = () => { covered(); li.dataset.touched = String(Date.now()); actions.hidden = true; more.hidden = true; };
 
   // A status change: handled, not useful, snoozed. Each says what happened, with an Undo.
   const setStatus = async (body, words) => {
@@ -4360,6 +4511,7 @@ function cardItem(c) {
       const undo = button("Undo", async () => {
         undo.disabled = true;
         try { await api(`/api/cards/${c.id}`, { method: "POST", body: { status: "open" } }); } catch (err) { showError("cards", err); }
+        delete li.dataset.touched;
         loadCards().catch((err) => showError("cards", err));
       });
       covered([el("p", typeof words === "function" ? words(out) : words), undo]);
@@ -4372,7 +4524,8 @@ function cardItem(c) {
     let left = CARD_GRACE_S, stopped = false;
     const verb = action === "archive" ? "Archiving" : "Deleting";
     const line = el("p", `${verb} in ${left}...`);
-    const stop = button("Undo", () => { stopped = true; clearInterval(tick); busy(false); covered(); });
+    const stop = button("Undo", () => { stopped = true; clearInterval(tick); delete li.dataset.acting; busy(false); covered(); });
+    li.dataset.acting = "1";
     covered([line, stop]);
     const tick = setInterval(async () => {
       if (stopped) return;
@@ -4382,6 +4535,7 @@ function cardItem(c) {
       line.textContent = `${verb}...`;
       let out;
       try { out = await api(`/api/cards/${c.id}/act`, { method: "POST", body: { action } }); } catch (err) { fail(err); return; }
+      finally { delete li.dataset.acting; }
       if (out.status === "gone") { refreshBadges(); covered([el("p", out.message)]); return; }
       if (out.status !== "ok") { fail(new Error(out.message || "the mailbox refused")); return; }
       refreshBadges();
@@ -4396,6 +4550,7 @@ function cardItem(c) {
       undo.disabled = true;
       try {
         await api(`/api/cards/${c.id}/undo`, { method: "POST", body: { approval_id: out.approval_id } });
+        delete li.dataset.touched;
         loadCards().catch((err) => showError("cards", err));
         refreshBadges();
       } catch (err) { undo.disabled = false; showError("cards", err); }
@@ -5447,11 +5602,18 @@ async function loadLog() {
   loadSpeed().catch(() => {});
   const shown = entries.slice(-300);
   usageSummary(shown);
+  logShown = shown;
+  paintLog();
+}
+
+// The entries last loaded, so "Show every entry" redraws the list without asking Discreto again.
+let logShown = [];
+function paintLog() {
   const all = $("log-all").checked;
   const list = $("log");
   list.replaceChildren();
   let hidden = 0;
-  for (const e of shown.reverse()) {
+  for (const e of [...logShown].reverse()) {
     const line = logLine(e);
     if (!line.show && !all) { hidden += 1; continue; }
     const li = el("li", null, line.bad ? "bad" : "");
@@ -5526,7 +5688,7 @@ async function loadSpeed() {
   box.append(det);
 }
 
-$("log-all").addEventListener("change", () => loadLog().catch((err) => showError("log", err)));
+$("log-all").addEventListener("change", paintLog);
 
 // Pause
 
