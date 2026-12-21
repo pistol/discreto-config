@@ -19,7 +19,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.125";
+const PAGE_VERSION = "0.0.126";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -4331,26 +4331,37 @@ function cardItem(c) {
   more.hidden = true;
   const panel = el("div", null, "card-panel");
   panel.hidden = true;
-  li.append(actions, more, panel);
+  // What a tap did, with its Undo, sits over the card while the card's own content stays in
+  // place, hidden: the card keeps its exact height and nothing below it moves.
+  const cover = el("div", null, "card-cover");
+  cover.hidden = true;
+  li.append(actions, more, panel, cover);
   const who = c.sender || "this sender";
   const busy = (on) => { for (const b of li.querySelectorAll(".actions button")) b.disabled = on; };
   const show = (...nodes) => { panel.replaceChildren(...nodes); panel.hidden = !nodes.length; };
-  const fail = (err) => { busy(false); show(el("p", `Couldn't do that: ${err.message}`, "error")); };
-  const gone = () => { actions.hidden = true; more.hidden = true; refreshBadges(); };
+  const covered = (...rows) => {
+    cover.replaceChildren(...rows.map((r) => { const row = el("div", null, "cover-row"); row.append(...r); return row; }));
+    cover.hidden = !rows.length;
+    li.classList.toggle("covered", rows.length > 0);
+    const first = cover.querySelector("button");
+    if (first && li.contains(document.activeElement)) first.focus({ preventScroll: true });
+  };
+  const fail = (err) => { covered(); busy(false); show(el("p", `Couldn't do that: ${err.message}`, "error")); };
+  // Done with for good: the card's own buttons go, and anything shown next goes in the panel.
+  const settle = () => { covered(); actions.hidden = true; more.hidden = true; };
 
   // A status change: handled, not useful, snoozed. Each says what happened, with an Undo.
   const setStatus = async (body, words) => {
     busy(true);
     try {
       const out = await api(`/api/cards/${c.id}`, { method: "POST", body });
-      gone();
+      refreshBadges();
       const undo = button("Undo", async () => {
         undo.disabled = true;
         try { await api(`/api/cards/${c.id}`, { method: "POST", body: { status: "open" } }); } catch (err) { showError("cards", err); }
         loadCards().catch((err) => showError("cards", err));
       });
-      const p = el("p", typeof words === "function" ? words(out) : words);
-      show(p, el("div", null, "actions")); panel.lastChild.append(undo);
+      covered([el("p", typeof words === "function" ? words(out) : words), undo]);
     } catch (err) { fail(err); }
   };
 
@@ -4360,8 +4371,8 @@ function cardItem(c) {
     let left = CARD_GRACE_S, stopped = false;
     const verb = action === "archive" ? "Archiving" : "Deleting";
     const line = el("p", `${verb} in ${left}...`);
-    const stop = button("Undo", () => { stopped = true; clearInterval(tick); busy(false); show(); });
-    show(line, el("div", null, "actions")); panel.lastChild.append(stop);
+    const stop = button("Undo", () => { stopped = true; clearInterval(tick); busy(false); covered(); });
+    covered([line, stop]);
     const tick = setInterval(async () => {
       if (stopped) return;
       if (--left > 0) { line.textContent = `${verb} in ${left}...`; return; }
@@ -4370,9 +4381,9 @@ function cardItem(c) {
       line.textContent = `${verb}...`;
       let out;
       try { out = await api(`/api/cards/${c.id}/act`, { method: "POST", body: { action } }); } catch (err) { fail(err); return; }
-      if (out.status === "gone") { gone(); show(el("p", out.message)); return; }
+      if (out.status === "gone") { refreshBadges(); covered([el("p", out.message)]); return; }
       if (out.status !== "ok") { fail(new Error(out.message || "the mailbox refused")); return; }
-      gone();
+      refreshBadges();
       afterAct(action, out);
     }, 1000);
   };
@@ -4388,18 +4399,18 @@ function cardItem(c) {
         refreshBadges();
       } catch (err) { undo.disabled = false; showError("cards", err); }
     });
-    const row = el("div", null, "actions");
-    row.append(undo);
-    const nodes = [el("p", done), row];
-    if (out.sender) {
-      const verb = action === "archive" ? "Archive" : "Delete";
-      nodes.push(el("p", `${verb} all mail from ${out.sender} too?`, "meta"));
+    if (!out.sender) { covered([el("p", done), undo]); return; }
+    // The filter offer opens in the panel below only on a tap, so the card itself doesn't grow.
+    const verb = action === "archive" ? "Archive" : "Delete";
+    const like = button(`${verb} all like it`, () => {
+      settle();
       const offer = el("div", null, "actions");
       offer.append(button("Show filter", () => similar(action, "sender"), "primary"));
       if (out.domain) offer.append(button(`Everyone at ${out.domain}`, () => similar(action, "domain")));
-      nodes.push(offer);
-    }
-    show(...nodes);
+      show(el("p", `${done} ${verb} all mail from ${out.sender} too?`, "meta"), offer);
+    });
+    like.title = `Make a filter for all mail from ${out.sender}. You approve it first.`;
+    covered([el("p", done), undo], [like]);
   };
 
   // The filter Discreto would make and the older mail it would move. Nothing happens before you approve.

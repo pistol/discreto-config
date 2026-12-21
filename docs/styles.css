@@ -758,6 +758,14 @@ body.incognito .composer { border-style: dashed; border-color: var(--fg2); }
 .card-panel-h { font-weight: 600; }
 .card-panel dl.facts { margin: 0 0 6px; }
 .card-panel input[type="date"] { padding: 6px 8px; }
+/* A card that was just handled keeps its exact height: its content stays in place, hidden,
+   and what happened, with its Undo, sits over it, so nothing below the card moves. */
+#cards > li.card { position: relative; }
+#cards > li.card.covered > :not(.card-cover) { visibility: hidden; }
+.card-cover { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center;
+  gap: 6px; padding: 4px 0; overflow: hidden; font-size: 14px; }
+.cover-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.cover-row p { margin: 0; }
 a.button { display: inline-block; text-decoration: none; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 
 /* Voice: hold to talk, above the composer. */
