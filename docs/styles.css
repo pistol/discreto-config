@@ -1004,3 +1004,5 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
   font-weight: 700; font-size: 16px; letter-spacing: -0.02em; color: #fff;
   background: linear-gradient(145deg, hsl(var(--h) var(--s, 62%) 52%), hsl(var(--h) var(--s, 62%) 38%)); }
 .conn-site { display: inline-block; margin: 2px 0 8px; font-size: 14px; color: var(--link); }
+.msg.pending .draft:empty { display: none; }
+.msg.pending .draft { margin: 6px 0; }

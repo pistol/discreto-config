@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.142";
+const PAGE_VERSION = "0.0.143";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -3662,9 +3662,26 @@ async function liveSteps(turn, have) {
   return { live, list };
 }
 
+// The reply so far, while the model writes it, under the steps of a running turn.
+function draftBox() {
+  const box = el("div", null, "draft");
+  let shown = "";
+  return {
+    node: box,
+    // True when the text changed, so the caller keeps looking quickly while it's being written.
+    show(text) {
+      text = typeof text === "string" ? text : "";
+      if (text === shown) return false;
+      shown = text;
+      box.replaceChildren(...(text ? [renderMarkdown(text)] : []));
+      return true;
+    },
+  };
+}
+
 // Shows a running turn's steps as they happen. Waits while the page is hidden, so a phone
 // in a pocket doesn't fetch every second.
-function followTurn(turn, steps) {
+function followTurn(turn, steps, draft = null) {
   let stop = false;
   let have = [];
   const gen = chatGen;
@@ -3680,14 +3697,17 @@ function followTurn(turn, steps) {
         const { list, live } = await liveSteps(turn, have);
         if (stop) break;
         steps.status(live.status, live.now);
-        quiet = list.length > have.length ? 0 : quiet + 1;
-        wait = quiet >= 3 ? 2000 : 1000;
-        if (list.length > have.length) {
+        const follow = nearEnd();
+        const writing = draft ? draft.show(live.draft) : false;
+        quiet = list.length > have.length || writing ? 0 : quiet + 1;
+        // While the reply is being written, a quicker look so it reads as it comes.
+        wait = writing ? 700 : quiet >= 3 ? 2000 : 1000;
+        const grew = list.length > have.length;
+        if (grew) {
           have = list;
-          const follow = nearEnd();
           steps.add(have);
-          if (follow) scrollToEnd();
         }
+        if (follow && (writing || grew)) scrollToEnd();
       } catch (err) {
         if (err?.cutOff) { wait = 2000; continue; }   // a blip (no signal for a moment): keep following, slower
         break;   // an older Discreto without live steps: the block just keeps its timer
@@ -3747,10 +3767,11 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
-  pendingMsg.append(steps.node, stopButton(turn));
+  const draft = draftBox();
+  pendingMsg.append(steps.node, draft.node, stopButton(turn));
   $("messages").append(pendingMsg);
   scrollToEnd();
-  const unfollow = followTurn(turn, steps);
+  const unfollow = followTurn(turn, steps, draft);
   let resumed = false;
   try {
     const body = incog
@@ -4211,7 +4232,8 @@ function resumeTurn(id, turn, prompt = "") {
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
-  pendingMsg.append(steps.node, stopButton(turn));
+  const draft = draftBox();
+  pendingMsg.append(steps.node, draft.node, stopButton(turn));
   $("messages").append(pendingMsg);
   scrollToEnd();
   setThinking(true);
@@ -4229,6 +4251,7 @@ function resumeTurn(id, turn, prompt = "") {
         misses = 0;
         if (r.list.length > have.length) { have = r.list; steps.add(have); }
         steps.status(live.status, live.now);
+        draft.show(live.draft);
       } catch (err) {
         // Stopped for good (the stopped page), or a real error: stop following.
         if (!err.cutOff || ++misses > 120 || $("app").hidden) break;
