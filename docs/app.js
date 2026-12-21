@@ -22,11 +22,11 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=13";
 import { createCards } from "./genui.js?v=2";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
-import { createFeedView } from "./feed.js?v=4";
+import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.138";
+const PAGE_VERSION = "0.0.139";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -377,7 +377,7 @@ function watchRestart(words = UNREACHABLE_BANNER) {
     if ($("app").hidden) { if (token && $("stopped").hidden) start(); return; }
     loadHeader();
     // Unlock first, as when signing in: before that, the tab would load from an empty database.
-    await checkStorage();
+    if ((await checkStorage()) === false) return;
     reloadActive();
     refreshUpdateWait();
   }, 5000);
@@ -476,6 +476,10 @@ function signOut() {
   sessionStorage.removeItem(GITHUB_KEY);
   storageOpen = false;
   if (feedView && feedView.reset) feedView.reset();
+  clearInterval(restartWatch);
+  restartWatch = null;
+  $("restart-banner").hidden = true;
+  $("update-banner").hidden = true;
   $("app").hidden = true;
   $("topbar").hidden = false;
   placeRail();
@@ -488,11 +492,13 @@ function signOut() {
 
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  token = $("token").value.trim();
+  const typed = $("token").value.trim();
+  if (!typed) return;   // a second Enter after the box was cleared
+  token = typed;
   if ($("remember").checked) localStorage.setItem(TOKEN_KEY, token);
   $("token").value = "";
   inviteDone();   // the owner signing in: an invite link opened in this tab isn't theirs to use
-  await start();
+  await start({ again: true });
 });
 
 let started = false;
@@ -502,7 +508,20 @@ function clearAlerts() {
   $("login").querySelectorAll(":scope > p[role=alert]").forEach((q) => q.remove());
 }
 
-async function start() {
+// One sign-in at a time: a restart watch, a second Enter on the sign-in form and a passkey
+// tap can all ask at once, and each would end the other's session and unlock again.
+// A call with new keys (again) waits for the one running, then runs if still signed out.
+let starting = null;
+function start({ again = false } = {}) {
+  if (!starting) {
+    starting = doStart().finally(() => { starting = null; });
+    return starting;
+  }
+  // The running one may fail or sign out: the new keys still get their turn.
+  const next = () => ($("app").hidden && token ? start() : undefined);
+  return again ? starting.then(next, next) : starting;
+}
+async function doStart() {
   clearAlerts();
   endSession();
   storageOpen = false;
@@ -645,6 +664,7 @@ function paintBadges() {
   syncApp();
 }
 async function refreshBadges() {
+  if ($("app").hidden) return;   // signed out, or on the Start page
   try { lastSummary = await api("/api/summary"); } catch { return; }
   if (typeof lastSummary.paused === "boolean") paintPause(lastSummary.paused);
   const active = document.querySelector("nav button.active");
@@ -721,6 +741,15 @@ function showStopped() {
 // Discreto stopped while this page was open: the same Start page as on a fresh visit.
 let stoppedPoll = null;
 function showStoppedPage() {
+  // Nothing of the signed-in app keeps running behind the Start page: no badge refreshes (each
+  // one would fail and put a "Can't reach" banner over it) and no restart watch.
+  clearInterval(badgeTimer);
+  badgeTimer = null;
+  clearInterval(restartWatch);
+  restartWatch = null;
+  $("restart-banner").hidden = true;
+  $("update-banner").hidden = true;
+  endSession();
   $("app").hidden = true;
   $("login").hidden = true;
   $("topbar").hidden = false;
@@ -931,7 +960,7 @@ async function resumeAfterStart(secrets) {
   markStart("check");
   if (secrets.token) token = secrets.token;
   storageKeyMem = secrets.storageKey || storageKeyMem;
-  if (token) { await start(); noteStartTime(); return; }
+  if (token) { await start({ again: true }); noteStartTime(); return; }
   showLogin();
 }
 
@@ -980,7 +1009,12 @@ async function unlockStorage(key, initialize) {
     if (vaultUpdate) vaultUpdate({ storageKey: key }).catch(() => {});
     return true;
   } catch (err) {
-    msg.textContent = `Couldn't unlock: ${err.message}`;
+    // The volume's own report (mount details) goes to the Log, not the page.
+    const raw = err.message || "";
+    const words = /volume said rejected/i.test(raw) ? "that key isn't right."
+      : /volume said failed/i.test(raw) ? "the key didn't open the storage."
+        : raw.replace(/\s*\(mount:[^)]*\)/, "");
+    msg.textContent = `Couldn't unlock: ${words}`;
     // "failed" is what the volume says for a wrong key and for a disk torn by a restart alike.
     // Making a new key would leave the old data behind, so say how to tell the two apart.
     if (!initialize && /volume said failed/.test(err.message || "")) {
@@ -1000,10 +1034,21 @@ let storageOpen = false;
 async function checkStorage(known = null) {
   let state;
   try {
-    const st = known || await api("/api/storage");
+    let st = known;
+    // Just after a restart one read can fail: one more try, then wait for Discreto to answer,
+    // rather than leaving the app open over storage that is locked with no way to unlock.
+    if (!st) {
+      try { st = await api("/api/storage", { quiet: true }); }
+      catch { await new Promise((r) => setTimeout(r, 2000)); st = await api("/api/storage", { quiet: true }); }
+    }
     state = st.state;
     checkGeneration(st.generation);
-  } catch { return; }
+  } catch (err) {
+    // Only an outage waits for Discreto again: any other failure would re-arm the watch for good.
+    const down = err?.cutOff || err?.status === 0 || [502, 503, 504].includes(err?.status);
+    if (down && !$("app").hidden && token) watchRestart();
+    return false;
+  }
   storageOpen = state !== "locked";
   if (storageOpen) syncFeedRail();
   syncApp();
@@ -1094,11 +1139,15 @@ $("storage-show").addEventListener("click", async () => {
 });
 $("storage-hide").addEventListener("click", hideKey);
 
+let unlocking = false;
 $("storage-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const key = $("storage-key").value.trim();
-  if (!key) return;
-  if (await unlockStorage(key, false)) {
+  if (!key || unlocking) return;   // a second Enter while the first unlock runs
+  unlocking = true;
+  let ok;
+  try { ok = await unlockStorage(key, false); } finally { unlocking = false; }
+  if (ok) {
     if (lastKeyChecked && $("storage-remember").checked && !hasVault()) localStorage.setItem(STORAGE_KEY, key);
     // With a Touch ID vault, a key that works replaces the saved one.
     if (lastKeyChecked && hasVault() && !vaultUpdate) {
@@ -1118,7 +1167,7 @@ $("storage-new").addEventListener("click", () => {
 
 $("storage-saved").addEventListener("change", (e) => { $("storage-init").disabled = !e.target.checked; });
 
-$("storage-init").addEventListener("click", async () => {
+$("storage-init").addEventListener("click", oneAtATime(async () => {
   const key = $("storage-newkey").textContent;
   if (await unlockStorage(key, true)) {
     if (lastKeyChecked && $("storage-remember").checked && !hasVault()) localStorage.setItem(STORAGE_KEY, key);
@@ -1126,7 +1175,7 @@ $("storage-init").addEventListener("click", async () => {
     $("storage-create").hidden = true;
     reloadActive();
   }
-});
+}));
 
 // Face ID on the keys saved here. When this device can't open them because it only
 // picked them up from the config repo (old keys for another address), they are
@@ -1181,6 +1230,9 @@ function showLoginManual(why) {
 let bioBusy = false;
 async function bioSignIn(auto) {
   if (bioBusy) return;
+  // The keys are already open (a sign-in cut off by a restart or the network): no second
+  // Face ID, just sign in again.
+  if (token && !auto) { await start(); return; }
   bioBusy = true;
   try {
     const v = await openKeys();
@@ -1194,7 +1246,7 @@ async function bioSignIn(auto) {
     return;
   } finally { bioBusy = false; }
   if (!token) { showLoginManual(`No access token is saved with ${BIO} yet. Enter it once.`); return; }
-  await start();
+  await start({ again: true });
 }
 
 $("login-passkey").addEventListener("click", () => bioSignIn(false));
@@ -1311,7 +1363,7 @@ $("invite-form").addEventListener("submit", async (e) => {
   memberKeys = keys;
   token = keys.token;
   $("invite").hidden = true;
-  await start();
+  await start({ again: true });
 });
 
 function showMemberLogin(auto) {
@@ -1352,7 +1404,7 @@ async function memberFlow(auto, given = null) {
   memberKeys = keys;
   token = keys.token;
   $("member-login").hidden = true;
-  await start();
+  await start({ again: true });
 }
 
 $("member-passkey").addEventListener("click", () => memberFlow(false));
@@ -2108,11 +2160,13 @@ function connectorsSetting() {
   cb.checked = connectorsOn;
   label.append(cb, " Show Connectors in the menu");
   cb.addEventListener("change", async () => {
+    cb.disabled = true;   // one save at a time, so the box can't end up out of step
     try {
       connectorsOn = Boolean((await api("/api/connectors/show", { method: "PUT", body: { show: cb.checked } })).show);
       $("connectors-tab").hidden = !connectorsOn;
       showToast(connectorsOn ? "Connectors is in the menu." : "Connectors is hidden.");
     } catch (err) { cb.checked = connectorsOn; showToast(err.message); }
+    finally { cb.disabled = false; cb.checked = connectorsOn; }
   });
   const open = button("Open Connectors", () => showTab("connectors"), "link");
   return section("Connectors", el("p", "Search and add sources like calendars, files, phone calls and texts. Each one says what would leave the enclave. New, so it's off until you turn it on.", "meta"), label, open);

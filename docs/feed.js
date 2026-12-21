@@ -433,9 +433,11 @@ export function createFeedView(ctx) {
       if (state.editing && state.draft.trim() && state.draft !== saved && !b.dataset.armed) {
         b.dataset.armed = "1";
         b.textContent = "Tap again to replace your text";
-        setTimeout(() => { delete b.dataset.armed; b.textContent = "Draft from my memory"; }, 4000);
+        clearTimeout(b.disarm);
+        b.disarm = setTimeout(() => { delete b.dataset.armed; b.textContent = "Draft from my memory"; }, 4000);
         return;
       }
+      clearTimeout(b.disarm);
       delete b.dataset.armed;
       b.textContent = "Draft from my memory";
       try {
