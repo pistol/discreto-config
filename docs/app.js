@@ -12,6 +12,7 @@ import { renderMarkdown } from "./markdown.js?v=4";
 import { generationCheck } from "./rollback.js?v=1";
 import { EXPORT_GUIDES, uploadExport, bytesText, snippetParts } from "./archive.js?v=1";
 import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=2";
+import { renderConnectors } from "./connectors.js?v=1";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
@@ -21,10 +22,11 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=8";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
+import { createFeedView } from "./feed.js?v=1";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.130";
+const PAGE_VERSION = "0.0.131";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -76,6 +78,7 @@ if (INVITE || GMAIL_BACK || MAIL_BACK) history.replaceState(null, "", location.p
 // Someone invited signs in with a passkey of their own: its token and data key, in memory.
 let memberKeys = null;
 let me = null; // /api/me: who is signed in, and whether their Gmail is connected
+let feedView = null; // the Feed tab (feed.js), made below
 
 // A failed Face ID or Touch ID prompt in plain words; the browser's own text for a cancel is long.
 const bioWhy = (err) => (err && err.name === "NotAllowedError" ? "it was cancelled or timed out" : (err && err.message) || String(err));
@@ -103,6 +106,7 @@ function when(ts) {
 const RESTARTING = "Can't reach Discreto right now. This page reconnects by itself.";
 const UNREACHABLE_BANNER = "Can't reach Discreto right now. This page reconnects by itself when it's back.";
 const UPDATING_BANNER = "Discreto is updating. This page reconnects by itself when it's back.";
+const STOPPING_BANNER = "Discreto is stopping because it wasn't used. You can start it again in a moment.";
 // The request was cut off (no signal, a restart): it may still have reached Discreto.
 function cutOff() {
   const err = new Error(RESTARTING);
@@ -211,7 +215,8 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     // Turned away while an update drains: Discreto is still up, so say what it waits for.
     const waiting = typeof said === "string" && /pausing for an update/i.test(said) && updateWaitWords(await health());
     if (waiting) showUpdateWait(waiting);
-    else if (!quiet) watchRestart(typeof said === "string" && /update/i.test(said) ? UPDATING_BANNER : UNREACHABLE_BANNER);
+    else if (!quiet) watchRestart(typeof said !== "string" ? UNREACHABLE_BANNER
+      : /update/i.test(said) ? UPDATING_BANNER : /stopping after being idle/i.test(said) ? STOPPING_BANNER : UNREACHABLE_BANNER);
     if (typeof said === "string" && said) {
       const err = new Error(`${said} (${res.status})`);
       err.status = res.status;
@@ -304,19 +309,30 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // While Discreto restarts (an update, or a crash), show one banner and reconnect when it's back.
 // Still down after two minutes means it stopped (an idle stop): offer Start instead.
 let restartWatch = null;
+// Discreto answers its health check but isn't taking requests yet (pausing for an update,
+// frozen, waking from a freeze, saving before an idle stop): not back, and not stopped either.
+const notBackYet = (h) => Boolean(h && (h.storage === "frozen" || ["thawing", "draining", "waiting_for_scan"].includes(h.freeze) || h.stopping));
 function watchRestart(words = UNREACHABLE_BANNER) {
-  $("restart-banner").textContent = words;
+  // "Updating" stays for the whole wait: the old process going away mid-update cuts requests
+  // off too, which isn't news.
+  const b = $("restart-banner");
+  if (!(restartWatch && b.textContent === UPDATING_BANNER && words === UNREACHABLE_BANNER)) b.textContent = words;
   if (restartWatch) return;
   $("restart-banner").hidden = false;
   $("update-banner").hidden = true;
   // Down for two minutes while online, by two checks at least that far apart, means it
   // stopped. Offline (the shuttle, a locked phone) never counts: the clock restarts.
   let t0 = Date.now();
+  let sawStopping = false;   // seen saving before an idle stop: once it's gone, it stopped
   restartWatch = setInterval(async () => {
     // Offline or in the background: no checks, and the two-minute clock starts again.
     if (!navigator.onLine || document.hidden) { t0 = Date.now(); return; }
-    const up = await isUp();
-    if (!restartWatch || (!up && Date.now() - t0 < 120000)) return;
+    const h = await health();
+    if (!restartWatch) return;
+    // Answering but busy pausing or saving: still waiting, and it hasn't stopped.
+    if (notBackYet(h)) { sawStopping ||= Boolean(h.stopping); t0 = Date.now(); return; }
+    const up = Boolean(h);
+    if (!up && !sawStopping && Date.now() - t0 < 120000) return;
     clearInterval(restartWatch);
     restartWatch = null;
     $("restart-banner").hidden = true;
@@ -324,8 +340,10 @@ function watchRestart(words = UNREACHABLE_BANNER) {
     // Back while signing in: finish signing in.
     if ($("app").hidden) { if (token && $("stopped").hidden) start(); return; }
     loadHeader();
-    checkStorage();
+    // Unlock first, as when signing in: before that, the tab would load from an empty database.
+    await checkStorage();
     reloadActive();
+    refreshUpdateWait();
   }, 5000);
 }
 
@@ -493,6 +511,7 @@ async function start() {
   loadStyles();
   // Started again after a sign-out, which stopped the badge timer.
   badgeTimer ||= setInterval(() => { if (document.visibilityState === "visible") refreshBadges(); }, 60000);
+  refreshUpdateWait();   // an update waiting on running work says so now, not 20 s later
   if (started) return;
   started = true;
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshBadges(); });
@@ -913,6 +932,7 @@ async function unlockStorage(key, initialize) {
     lastKeyChecked = !(res && res.verified === false);
     // Counts read before the unlock came from the empty locked database, so read them again.
     refreshBadges();
+    syncFeedRail();
     if (!lastKeyChecked) { showToast("Storage was already open, so this key wasn't checked or saved."); return true; }
     storageKeyMem = key;
     if (vaultUpdate) vaultUpdate({ storageKey: key }).catch(() => {});
@@ -943,6 +963,7 @@ async function checkStorage(known = null) {
     checkGeneration(st.generation);
   } catch { return; }
   storageOpen = state !== "locked";
+  if (storageOpen) syncFeedRail();
   syncApp();
   if (storageOpen) { $("storage").hidden = true; return; }
   const saved = storageKeyMem || localStorage.getItem(STORAGE_KEY);
@@ -1332,6 +1353,8 @@ async function loadMe() {
   $("pause").hidden = member;
   $("import-box").hidden = member;
   $("people-tab").hidden = !canManagePeople();
+  syncFeedRail();
+  showConnectorsTab();
   if ((GMAIL_BACK || MAIL_BACK) && !gmailToasted && me && me.gmail.connected) {
     gmailToasted = true;
     showToast(`${mailName()} connected: ${me.gmail.email}.`);
@@ -1949,6 +1972,88 @@ function mailboxSection(box, refresh = false) {
   }).catch((err) => { box.replaceChildren(el("h3", "Your mailbox"), el("p", err.message, "meta")); });
 }
 
+// Feed and dashboards (feed.js): posts and pages written in the enclave from Tinfoil's private
+// web search, refreshed on a schedule only while storage is unlocked. Owners only; off until
+// turned on here. The rail button shows while it's on.
+feedView = createFeedView({
+  api,
+  showToast,
+  discuss: (text) => {
+    startChat();
+    const t = $("chat-input");
+    t.value = text;
+    t.dispatchEvent(new Event("input"));
+    t.focus();
+  },
+});
+$("tab-feed").append(feedView.root);
+
+async function syncFeedRail() {
+  const owner = !(me && me.role === "member");
+  if (!owner || !storageOpen) { $("feed-tab").hidden = true; return; }
+  try {
+    const f = await api("/api/feed", { quiet: true });
+    $("feed-tab").hidden = !(f && f.enabled);
+  } catch { $("feed-tab").hidden = true; }
+}
+
+async function feedSettings() {
+  const box = el("label", null, "row");
+  const on = el("input");
+  on.type = "checkbox";
+  on.id = "feed-on";
+  let f = null;
+  try { f = await api("/api/feed", { quiet: true }); } catch { f = null; }
+  on.checked = Boolean(f && f.enabled);
+  on.disabled = !f || f.storage !== "unlocked";
+  box.append(on, document.createTextNode(" Feed and dashboards"));
+  on.addEventListener("change", async () => {
+    on.disabled = true;
+    try {
+      const got = await api("/api/feed/settings", { method: "PUT", body: { enabled: on.checked } });
+      on.checked = Boolean(got.enabled);
+      $("feed-tab").hidden = !got.enabled;
+      showToast(got.enabled ? "Feed and dashboards are on. Open Feed to set what it covers." : "Feed and dashboards are off.");
+    } catch (err) { on.checked = !on.checked; showToast(err.message); }
+    finally { on.disabled = false; }
+  });
+  const why = f && f.storage !== "unlocked" ? "Unlock storage to change this." :
+    "A feed written from your interests, and dashboards that keep themselves current. Discreto searches with Tinfoil's private web search and writes in the enclave; it refreshes only while storage is unlocked and never keeps Discreto awake to do it.";
+  return section("Feed and dashboards", box, el("p", why, "meta"));
+}
+
+// Connectors (Dec 21): its own page, shown in the menu once turned on in Settings.
+let connectorsOn = false;
+async function showConnectorsTab() {
+  try { connectorsOn = Boolean((await api("/api/connectors/show", { quiet: true })).show); } catch { connectorsOn = false; }
+  $("connectors-tab").hidden = !connectorsOn;
+}
+
+function connectorsSetting() {
+  const label = el("label", null, "conn-toggle");
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.checked = connectorsOn;
+  label.append(cb, " Show Connectors in the menu");
+  cb.addEventListener("change", async () => {
+    try {
+      connectorsOn = Boolean((await api("/api/connectors/show", { method: "PUT", body: { show: cb.checked } })).show);
+      $("connectors-tab").hidden = !connectorsOn;
+      showToast(connectorsOn ? "Connectors is in the menu." : "Connectors is hidden.");
+    } catch (err) { cb.checked = connectorsOn; showToast(err.message); }
+  });
+  const open = button("Open Connectors", () => showTab("connectors"), "link");
+  return section("Connectors", el("p", "Search and add sources like calendars, files, phone calls and texts. Each one says what would leave the enclave. New, so it's off until you turn it on.", "meta"), label, open);
+}
+
+async function loadConnectors() {
+  const view = await api("/api/connectors");
+  renderConnectors($("connectors-body"), view, {
+    el, button, api, showToast, armTwoTaps, showTab, enclaveUrl: ENCLAVE_URL,
+    reload: () => loadConnectors().catch((err) => showError("connectors", err)),
+  });
+}
+
 let settingsSeq = 0; // two opens at once (a double tap on the gear) draw the page once
 async function loadSettings() {
   const body = $("settings-body");
@@ -2020,6 +2125,11 @@ async function loadSettings() {
   body.append(section("Labs", cardsBox, el("p", "While you talk, Discreto can show a small card: choices to tap, a few numbers, steps or a quick chart. "
     + "It's drawn by this page from a fixed set of parts, never code from the model, and a tap only says words for you. Made by the same private models as the voice.", "meta")));
   body.append(section("Avatar", el("p", "Drawn on this device and kept in this browser. Nothing is sent anywhere.", "meta"), avatarSettings()));
+  if (owner) {
+    const feedBox = await feedSettings();
+    if (seq !== settingsSeq) return;
+    body.append(feedBox);
+  }
   if (!owner && s.owner_sees) {
     body.lastChild.append(el("p", `Whoever invited you sees usage counts: ${s.owner_sees.join(", ")}. `
       + "Never what you ask, what Discreto answers, or your mail.", "meta"));
@@ -2087,6 +2197,7 @@ async function loadSettings() {
     if ("microsoft_client" in setup) checks.append(microsoftRow(setup.microsoft_client));
   }
   body.append(section("What's set up", checks));
+  body.append(connectorsSetting());
   if (owner) {
     const p = el("p", null, "meta");
     p.append("Invites, who has joined and the start key are on ", button("People", () => showTab("people"), "link"), ".");
@@ -2420,17 +2531,19 @@ function alertLine(text) {
 // Tabs
 
 const loaders = { cards: loadCards, approvals: () => loadApprovalsWhenIdle(), memory: loadMemory, log: loadLog,
-  people: loadPeople, settings: loadSettings, archive: loadArchive };
+  people: loadPeople, settings: loadSettings, archive: loadArchive, feed: () => feedView.load(),
+  connectors: loadConnectors };
 
 // The tabs the iPhone app's own tab bar shows. People and Settings open from the rail, the
 // gear and the Settings page, so the app's bar stays as it is.
 const TABS = ["chat", "cards", "approvals", "memory", "log"];
-const PAGES = [...TABS, "archive", "people", "settings"];
+const PAGES = [...TABS, "archive", "feed", "connectors", "people", "settings"];
 const tabFromHash = () => { const h = location.hash.slice(1); return PAGES.includes(h) ? h : "chat"; };
 
 // The open tab lives in the address (#approvals), so a reload or a shared link opens the same tab.
 function showTab(name) {
   if (name === "people" && !canManagePeople()) name = "settings";
+  if (name !== "feed" && feedView) feedView.stop();
   // Every tab shares the page's scroll: a newly opened tab starts at its top (Chat at its end).
   const changed = $(`tab-${name}`).hidden;
   if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "chat" ? location.pathname + location.search : `#${name}`);
@@ -2461,6 +2574,8 @@ function clearError(name) {
 
 function showError(name, err) {
   clearError(name);
+  // Can't reach Discreto, or it's updating or stopping: the banner at the top already says so.
+  if ((err.cutOff || [502, 503, 504].includes(err.status)) && !($("restart-banner").hidden && $("update-banner").hidden)) return;
   $(`tab-${name}`).prepend(el("p", err.message, "tab-error"));
   // The line sits at the tab's top, often off screen: say it where it's seen too.
   if (!$(`tab-${name}`).hidden && window.scrollY > 80) showToast(err.message);
@@ -2531,7 +2646,14 @@ try {
   const kept = JSON.parse(sessionStorage.getItem(CHAT_KEY)) || {};
   chatId = typeof kept.chatId === "string" ? kept.chatId : null;
   const t = kept.turn;
-  if (t && typeof t.turn === "string" && typeof t.prompt === "string") pendingTurn = { turn: t.turn, prompt: t.prompt };
+  if (t && typeof t.turn === "string" && typeof t.prompt === "string") {
+    pendingTurn = { turn: t.turn, prompt: t.prompt };
+    // A model picked for a new chat whose first reply hasn't come yet: kept across a reload.
+    const p = t.pick;
+    if (p && typeof p === "object" && ["model", "effort"].every((k) => p[k] == null || typeof p[k] === "string")) {
+      pendingTurn.pick = { model: p.model ?? null, effort: p.effort ?? null };
+    }
+  }
 } catch {}
 const saveChat = () => {
   try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(incognito ? {} : { chatId, turn: pendingTurn })); } catch {}
@@ -2591,7 +2713,7 @@ function rememberPick(id) {
   } catch {}
 }
 function usePick(next) { pick = next; if (offer) { renderTrigger(); renderModelMenu(); } }
-let pick = pickFor(chatId);
+let pick = !chatId && pendingTurn?.pick ? pendingTurn.pick : pickFor(chatId);
 let showOther = false;
 let showEffort = false;
 const openGroups = new Set(); // provider sections (e.g. Phala) the user expanded
@@ -3354,6 +3476,25 @@ function stopButton(turn) {
   return b;
 }
 
+// An incognito chat's earlier turns go back with each message, files too. Discreto keeps only
+// what fits in 30 MB with this message's files, newest first, so the rest isn't uploaded at all.
+function incogHistory(sent) {
+  let used = sent.reduce((n, f) => n + Math.ceil((f.data?.length || 0) * 3 / 4), 0);
+  const out = [];
+  for (const h of incogTurns.slice(-20).reverse()) {
+    const files = [];
+    for (const f of h.attachments || []) {
+      const size = Math.ceil((f.data?.length || 0) * 3 / 4);
+      if (used + size > ATTACH_TOTAL) continue;
+      used += size;
+      files.push(f);
+    }
+    const { attachments, ...rest } = h;
+    out.unshift(files.length ? { ...rest, attachments: files } : rest);
+  }
+  return out;
+}
+
 async function sendChat(message, files = takeAttachments(), { spoken = false } = {}) {
   addMessage("user", message, { files });
   const sent = files.map(({ name, type, data }) => ({ name, type, data }));
@@ -3363,7 +3504,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
   const gen = chatGen;
   const turn = newTurnId();
   const incog = incognito;
-  pendingTurn = incog ? null : { turn, prompt: message };
+  pendingTurn = incog ? null : { turn, prompt: message, ...(chatId ? {} : { pick }) };
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
@@ -3374,7 +3515,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
   let resumed = false;
   try {
     const body = incog
-      ? { message, incognito: true, history: incogTurns.slice(-20), model, effort, turn, persona: personaId, ...styleBody(), attachments: sent, ...(spoken ? { spoken } : {}) }
+      ? { message, incognito: true, history: incogHistory(sent), model, effort, turn, persona: personaId, ...styleBody(), attachments: sent, ...(spoken ? { spoken } : {}) }
       : { message, ...(spoken ? { spoken } : {}), chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, ...styleBody(), attachments: sent };
     const out = await api("/api/chat", { method: "POST", body });
     unfollow();
@@ -3417,6 +3558,13 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
       paintPause(true);
       holdQueue = true; // queued messages wait for the next one they send, after they resume
       addMessage("assistant", "Agents are paused. Resume them with the pause button, then Retry.", { cls: "error", prompt: message });
+    } else if (err.status === 404 && chatId && /no such conversation/.test(err.message)) {
+      // Deleted on another device: the next message starts a new conversation.
+      chatId = null;
+      chatTitle = "";
+      saveChat();
+      showChatHead();
+      addMessage("assistant", "This conversation was deleted. Retry, and your message starts a new one.", { cls: "error", prompt: message, promptFiles: files });
     } else addMessage("assistant", err.message, { cls: "error", prompt: message, promptFiles: files });
   } finally {
     if (gen === chatGen && !resumed) setThinking(false);
@@ -3506,6 +3654,14 @@ function clearChat() {
   lastCalls = null;
   renderContext();
   $("messages").replaceChildren();
+  // Messages queued for the conversation you're leaving weren't sent: their words come back
+  // to the box rather than vanish.
+  if (sendQueue.length) {
+    const words = sendQueue.map((q) => q.message).filter(Boolean).join("\n\n");
+    const input = $("chat-input");
+    if (words && !input.value.trim()) { input.value = words; autoGrow(); }
+    showToast(sendQueue.length === 1 ? "Your queued message wasn't sent." : `${sendQueue.length} queued messages weren't sent.`);
+  }
   sendQueue = [];
   holdQueue = false;
   paintQueue();
@@ -3704,6 +3860,7 @@ function stopRain() {
 }
 
 function startChat(about = null, { incog = false } = {}) {
+  openSeq++; // a conversation still opening doesn't land on top of this new one
   setIncognito(incog && !about);
   personaId = "general";
   styleId = styleDefault;
@@ -3773,8 +3930,10 @@ async function openChat(id) {
 }
 // A reply still being written when the conversation was reopened: show its steps live,
 // then reload the conversation once it's done, so the reply appears without a refresh.
+let resumeSeq = 0;
 function resumeTurn(id, turn, prompt = "") {
   const gen = chatGen;
+  const mySeq = ++resumeSeq;
   pendingTurn = { turn, prompt };
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
@@ -3817,6 +3976,9 @@ function resumeTurn(id, turn, prompt = "") {
       const waiting = sendQueue;
       const opened = await openChat(target);
       if (chatGen === gen + 1 && chatId === target && waiting.length) { sendQueue = waiting.concat(sendQueue); paintQueue(); }
+      // Still running after all this time: reopening it started a new follow of the same turn,
+      // which owns the busy state and the queue from here.
+      if (resumeSeq !== mySeq) return;
       if (chatGen <= gen + 1) setThinking(false);
       if (!opened) {
         // Couldn't reload it (no signal again): keep the turn, so the next visit tries again.
@@ -4174,7 +4336,13 @@ async function voiceSend(body, signal, path = "/api/voice/turn") {
     res = await signedFetch(await ensureSession(), path, "POST", bytes, signal);
   }
   if (res.status === 401) throw new Error("Discreto didn't accept this sign-in. Reload the page and try again.");
-  if ([502, 503, 504].includes(res.status)) { watchRestart(); throw cutOff(); }
+  if ([502, 503, 504].includes(res.status)) {
+    // Discreto's own refusal says why (pausing for an update, stopping): the banner says the same.
+    let said = "";
+    try { said = String((await res.clone().json()).detail || ""); } catch {}
+    watchRestart(/update/i.test(said) ? UPDATING_BANNER : /stopping after being idle/i.test(said) ? STOPPING_BANNER : UNREACHABLE_BANNER);
+    throw cutOff();
+  }
   if (res.status === 404) throw new Error("Discreto's server is older than this page. Start it again to update it.");
   return res;
 }
@@ -4479,6 +4647,7 @@ function avatarSettings() {
 // on its encrypted volume, an incognito chat keeps them in this page only.
 const CLIP_ICON = ["M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"];
 const ATTACH_MAX = 8, FILE_MAX = 20 * 1024 * 1024, IMAGE_SIDE = 2048;
+const ATTACH_TOTAL = 30 * 1024 * 1024; // all files one message sends, as Discreto allows
 let attachments = []; // [{ name, type, data (base64), size, thumb }]
 
 const asBase64 = (blob) => new Promise((ok, fail) => {
@@ -4527,7 +4696,12 @@ function addAttachments(list) {
     for (const file of files) {
       try {
         if (attachments.length >= ATTACH_MAX) { showToast(`Up to ${ATTACH_MAX} files a message.`); continue; }
-        try { attachments.push(await readAttachment(file)); } catch (err) { showToast(err.message); }
+        try {
+          const got = await readAttachment(file);
+          const total = attachments.reduce((n, a) => n + (a.size || 0), 0) + got.size;
+          if (total > ATTACH_TOTAL) showToast(`${file.name} would take this message past 30 MB of files. Send it in the next one.`);
+          else attachments.push(got);
+        } catch (err) { showToast(err.message); }
       } finally {
         attachReading--;
         paintAttachments();
@@ -5970,6 +6144,12 @@ const first = (text, n = 220) => (text && text.length > n ? text.slice(0, n - 1)
 function parsePreview(p) { try { return JSON.parse(p); } catch { return null; } }
 
 // One plain sentence per entry; the raw entry stays one tap away.
+// The run a usage or error line is about; the server writes it without its slash ("triage").
+function runName(run) {
+  const r = String(run || "").replace(/^\//, "");
+  return r === "triage" ? "Inbox check" : r === "chat" || !r ? "Chat" : r;
+}
+
 function logLine(e) {
   const d = e.data || {};
   switch (e.kind) {
@@ -5993,7 +6173,16 @@ function logLine(e) {
     }
     case "model-usage": {
       const t = d.totals || {};
-      return { text: `${d.run === "/triage" ? "Inbox check" : "Chat"} via ${d.via || "?"}: ${num(t.calls)} model calls, ${((t.ms || 0) / 1000).toFixed(1)}s`, show: true, usage: true };
+      return { text: `${runName(d.run)} via ${d.via || "?"}: ${num(t.calls)} model calls, ${((t.ms || 0) / 1000).toFixed(1)}s`, show: true, usage: true };
+    }
+    case "agent error": return { text: `${runName(d.run)} failed${d.via ? ` (via ${d.via})` : ""}${d.error ? `: ${first(d.error)}` : ""}`, show: true, bad: true };
+    case "decision": return d.failed
+      ? { text: `You chose "${first(d.chose || "")}", and a step failed`, show: true, bad: true }
+      : { text: `You chose "${first(d.chose || "")}"`, show: true };
+    case "archive": case "mailbox": case "connectors": case "feed": case "members": {
+      const what = { archive: "Archive", mailbox: "Mailbox", connectors: "Connectors", feed: "Feed", members: "People" }[e.kind];
+      const bad = Boolean(d.error) || /fail/i.test(d.event || "");
+      return { text: `${what}: ${d.event || "update"}${d.error ? `: ${first(d.error)}` : ""}`, show: true, bad };
     }
     case "mail-scan": return { text: `Mailbox scan ${d.event}${d.error ? `: ${first(d.error)}` : ""}`, show: true, bad: !!d.error };
     case "storage": return { text: `Storage ${d.event}${d.error ? `: ${first(d.error)}` : ""}`, show: true, bad: !!d.error };
@@ -6068,7 +6257,7 @@ function historyRow(r) {
   const side = el("div", null, "h-side");
   const detail = el("div", null, "h-detail");
   detail.hidden = true;
-  if (r.can_undo && !r.undone) detail.append(el("div", `Undo would ${r.undo.charAt(0).toLowerCase()}${r.undo.slice(1)}`));
+  if (r.can_undo && !r.undone) detail.append(el("div", `Undo would ${r.undo.charAt(0).toLowerCase()}${r.undo.slice(1)}`, "undo-would"));
   else if (r.status === "approved" && r.why_not && !r.undone) detail.append(el("div", `No undo: ${r.why_not}.`, "meta"));
   detail.append(el("div", r.reason, "meta"));
   main.addEventListener("click", () => { detail.hidden = !detail.hidden; li.classList.toggle("open", !detail.hidden); });
@@ -6080,14 +6269,18 @@ function historyRow(r) {
     if (ur.error) detail.prepend(el("div", `Undo failed: ${ur.error}`, "bad"));
   } else if (r.can_undo) {
     let armed = 0, timer = null;
-    const b = button("Undo", async (e) => {
+    // An earlier try that failed (or was cut off by a restart) says so, and the button offers it again.
+    const earlier = r.undo_result?.error;
+    if (earlier) detail.prepend(el("div", `Last undo failed: ${earlier}`, "bad"));
+    const label = earlier ? "Try again" : "Undo";
+    const b = button(label, async (e) => {
       e.stopPropagation();
       if (!armed) {
         armed = Date.now();
         b.textContent = "Confirm";
         detail.hidden = false;
         li.classList.add("open");
-        timer = setTimeout(() => { armed = 0; b.textContent = "Undo"; }, 5000);
+        timer = setTimeout(() => { armed = 0; b.textContent = label; }, 5000);
         return;
       }
       if (Date.now() - armed < 800) return; // the same double tap
@@ -6097,10 +6290,14 @@ function historyRow(r) {
         const out = await api(`/api/history/${r.id}/undo`, { method: "POST" });
         const ur = out.result || {};
         note(ur.error ? "Undo failed" : "Undone", ur.error ? "bad" : "ok");
+        if (!ur.error) detail.querySelector(".undo-would")?.remove();
         detail.prepend(el("div", ur.error ? `Undo failed: ${ur.error}` : `Undone. ${resultWords(r.tool, ur)}`, ur.error ? "bad" : "ok"));
       } catch (err) {
-        note("Undo failed", "bad");
-        detail.prepend(el("div", `Undo failed: ${err.message}`, "bad"));
+        // Cut off or refused before it ran: the button comes back so it can be tried again.
+        armed = 0;
+        b.textContent = "Try again";
+        side.replaceChildren(b);
+        detail.prepend(el("div", `Undo didn't run: ${err.message}`, "bad"));
       }
     }, "danger small");
     side.append(b);

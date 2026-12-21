@@ -6,20 +6,20 @@ export const PROMPT = `I'm moving to a new assistant and want to bring along wha
 
 How to write it:
 - Use the headings below, in this order, and leave out any heading you have nothing solid for.
-- One fact per bullet, as a short sentence about "the user". No stories or filler.
+- One fact per line, as a short sentence about "the user", starting with the date you learned it, like "- [2025-03-01] The user lives in Lisbon.", or [unknown]. No stories or filler.
 - Add "(inferred)" at the end of anything you guessed rather than heard from me.
-- Write my instructions to you as preferences, like "The user prefers short answers".
+- Put rules I gave you about how to answer under the first heading, in my own words where you can.
 - Skip one-off remarks, passwords, and card, account or ID numbers. Skip health and money details unless I asked you to remember them.
 - Stay under 2,000 words, and put everything in one code block.
+
+## Instructions
+Rules I asked you to follow: tone, format, always do this, never do that, corrections.
 
 ## Identity
 Name, pronouns, where they live, time zone, languages.
 
 ## Work
 Role, employer or own business, field, main responsibilities, tools used at work.
-
-## How to talk to them
-Tone, length and format they like; things they asked you to avoid.
 
 ## People
 Partner, family, friends and colleagues they mention: first name, relationship, a key detail.
@@ -33,8 +33,8 @@ Topics, hobbies, sports, music, games and books they keep coming back to.
 ## Projects
 What they're working on with your help: goal, where it stands, limits.
 
-## How they work and decide
-What drives them, what annoys them, what they asked you to always or never do.
+## Preferences and how they work
+Tastes, opinions, working style, what drives them and what annoys them.
 
 ## Tools and devices
 Devices, systems, apps, services and languages they use.

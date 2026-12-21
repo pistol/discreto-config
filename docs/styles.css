@@ -947,3 +947,30 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 .avatar-swatch.on { border-color: var(--fg); }
 :is(.avatar-chip, .avatar-swatch):disabled { opacity: 0.45; }
 :is(.avatar-chip, .avatar-swatch).on:disabled { opacity: 0.8; }
+/* Connectors (Dec 21) */
+@media (max-width: 560px) { .rail-connectors { display: none; } }
+#connectors-q { width: 100%; margin: 4px 0 8px; min-height: 44px; }
+.conn-cats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.conn-cat { font-size: 13px; padding: 6px 10px; border-radius: 999px; min-height: 34px; }
+.conn-cat.on { border-color: var(--fg); font-weight: 600; }
+.conn-group h3 { font-size: 15px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; }
+.conn-card { display: block; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.conn-card > summary { list-style: none; cursor: pointer; }
+.conn-card > summary::-webkit-details-marker { display: none; }
+.conn-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.conn-head strong { overflow-wrap: anywhere; }
+.conn-sum { display: block; font-size: 14px; color: var(--fg2); margin-top: 2px; }
+.conn-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; font-size: 13px; }
+.conn-card.s-unavailable { opacity: .7; }
+.conn-detail { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.conn-facts { margin: 0 0 8px; }
+.conn-facts dt { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.conn-facts dd { margin: 2px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.conn-yes { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 8px 0; }
+.conn-yes input { margin-top: 3px; flex: none; }
+.conn-addr { display: block; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.conn-url { display: block; overflow-wrap: anywhere; }
+.conn-add form { display: grid; gap: 8px; margin-top: 8px; }
+.conn-add select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-height: 40px; }
+.conn-hosts li { font-family: ui-monospace, monospace; font-size: 13px; padding: 6px 0; }
+.conn-toggle { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
