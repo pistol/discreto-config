@@ -15,6 +15,7 @@
   <link rel="modulepreload" href="config.js?v=4">
   <link rel="modulepreload" href="markdown.js?v=3">
   <link rel="modulepreload" href="rollback.js?v=1">
+  <link rel="modulepreload" href="memimport.js?v=1">
   <link rel="modulepreload" href="passkey.js?v=8">
   <link rel="modulepreload" href="shell.js?v=1">
   <link rel="modulepreload" href="model-stats.js?v=1">
@@ -256,6 +257,33 @@
         <input id="memory-new" type="text" placeholder="Add something Discreto should remember" autocomplete="off">
         <button type="submit">Save</button>
       </form>
+      <details id="memimp" class="memimp">
+        <summary>Import from ChatGPT, Claude, Duet, Grok or Muse</summary>
+        <div class="memimp-pick" id="memimp-pick" role="radiogroup" aria-label="Assistant">
+          <button type="button" data-a="chatgpt" role="radio">ChatGPT</button>
+          <button type="button" data-a="claude" role="radio">Claude</button>
+          <button type="button" data-a="duet" role="radio">Duet</button>
+          <button type="button" data-a="grok" role="radio">Grok</button>
+          <button type="button" data-a="muse" role="radio">Muse</button>
+        </div>
+        <ol id="memimp-steps" class="memimp-steps"></ol>
+        <div id="memimp-prompt-box" class="memimp-prompt" hidden>
+          <pre id="memimp-prompt"></pre>
+          <button type="button" id="memimp-copy" class="small">Copy prompt</button>
+        </div>
+        <textarea id="memimp-text" rows="5" placeholder="Paste the answer here" autocomplete="off" spellcheck="false"></textarea>
+        <div class="memimp-row">
+          <label class="memimp-file" id="memimp-file-label" hidden>Or choose the export file <input id="memimp-file" type="file" accept=".zip,.md,.txt,.json,text/plain,text/markdown,application/zip"></label>
+          <button type="button" id="memimp-preview" class="primary" disabled>Preview</button>
+        </div>
+        <p id="memimp-msg" class="meta" aria-live="polite"></p>
+        <ul id="memimp-list" class="memimp-list" hidden></ul>
+        <div class="memimp-row" id="memimp-save-row" hidden>
+          <button type="button" id="memimp-save" class="primary">Save</button>
+          <button type="button" id="memimp-cancel">Cancel</button>
+        </div>
+        <p class="meta">Saved as notes on your encrypted storage, never as instructions. Nothing is sent anywhere else.</p>
+      </details>
       <input id="memory-q" type="search" placeholder="Search what I know">
       <ul id="memory"></ul>
       <details id="import-box" class="import">
@@ -323,6 +351,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=131"></script>
+  <script type="module" src="app.js?v=132"></script>
 </body>
 </html>

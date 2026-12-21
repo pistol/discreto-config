@@ -10,6 +10,7 @@ import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=4"; // bundled tinfoil
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
 import { generationCheck } from "./rollback.js?v=1";
+import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=1";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
@@ -19,7 +20,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.126";
+const PAGE_VERSION = "0.0.127";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -5076,9 +5077,10 @@ async function loadMemory() {
   list.replaceChildren();
   if (!facts.length) list.append(el("li", q ? "Nothing matches." : "Nothing saved yet. Tell Discreto a preference in Chat, or add one above.", "meta"));
   const from = { you: "Added by you", card: "From card feedback", agent: "Learned in chat" };
+  const source = (s) => from[s] || (/^import:/.test(s || "") ? `Imported from ${MEMIMP_GUIDES[s.slice(7)]?.name || "another assistant"}` : s) || "Learned in chat";
   for (const f of facts) {
     const li = el("li");
-    li.append(el("div", f.statement), el("div", `${from[f.source] || f.source || "Learned in chat"} · ${since(f.created)}`, "meta"));
+    li.append(el("div", f.statement), el("div", `${source(f.source)} · ${since(f.created)}`, "meta"));
     const actions = el("div", null, "actions");
     // Forgetting can't be undone, so it takes a second tap.
     const forget = button("Forget", () => {}, "danger");
@@ -5106,6 +5108,103 @@ $("memory-form").addEventListener("submit", async (e) => {
     await loadMemory();
     refreshBadges();
   } catch (err) { showError("memory", err); }
+});
+
+// Import memories from another assistant: pick it, follow its steps, paste or choose a file,
+// untick what shouldn't come along, save. The enclave splits and checks the text and saves the
+// notes as data; nothing goes anywhere else.
+const memimp = { assistant: null, items: [] };
+function memimpPick(a) {
+  memimp.assistant = a;
+  const g = MEMIMP_GUIDES[a];
+  for (const b of $("memimp-pick").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.a === a));
+  $("memimp-steps").replaceChildren(...g.steps.map((s) => el("li", s)));
+  $("memimp-prompt").textContent = MEMIMP_PROMPT;
+  $("memimp-prompt-box").hidden = false;
+  $("memimp-file-label").hidden = false;
+  $("memimp-text").placeholder = `Paste ${g.name}'s answer here`;
+  memimpReset();
+}
+function memimpReset() {
+  memimp.items = [];
+  $("memimp-list").hidden = true;
+  $("memimp-list").replaceChildren();
+  $("memimp-save-row").hidden = true;
+  $("memimp-preview").disabled = !memimp.assistant || !$("memimp-text").value.trim();
+}
+function memimpCount() {
+  const n = memimp.items.filter((i) => i.on).length;
+  $("memimp-save").textContent = n === 1 ? "Save 1 memory" : `Save ${n} memories`;
+  $("memimp-save").disabled = !n;
+}
+for (const b of $("memimp-pick").querySelectorAll("button")) b.addEventListener("click", () => memimpPick(b.dataset.a));
+$("memimp-text").addEventListener("input", () => { $("memimp-msg").textContent = ""; memimpReset(); });
+$("memimp-copy").addEventListener("click", async () => {
+  const ok = await copyText(MEMIMP_PROMPT);
+  $("memimp-copy").textContent = ok ? "Copied" : "Select and copy it";
+  setTimeout(() => { $("memimp-copy").textContent = "Copy prompt"; }, 2000);
+});
+$("memimp-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    $("memimp-text").value = await textFromFile(file.name, await file.arrayBuffer());
+    $("memimp-msg").textContent = `Read ${file.name}.`;
+  } catch (err) { $("memimp-msg").textContent = err.message; }
+  e.target.value = "";
+  memimpReset();
+});
+$("memimp-preview").addEventListener("click", async () => {
+  const text = $("memimp-text").value.slice(0, MEMIMP_MAX);
+  if (!memimp.assistant || !text.trim()) return;
+  $("memimp-preview").disabled = true;
+  $("memimp-msg").textContent = "Reading it...";
+  try {
+    const res = await api("/api/memory/import/preview", { method: "POST", body: { assistant: memimp.assistant, text } });
+    memimp.items = res.items.map((i) => ({ ...i, on: !i.flag }));
+    const list = $("memimp-list");
+    list.replaceChildren();
+    for (const it of memimp.items) {
+      const li = el("li", null, it.flag === "blocked" || it.flag === "secret" ? "blocked" : "");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = it.on;
+      box.disabled = it.flag === "blocked" || it.flag === "secret";
+      box.setAttribute("aria-label", it.statement);
+      box.addEventListener("change", () => { it.on = box.checked; memimpCount(); });
+      const body = el("div");
+      body.append(el("div", it.statement));
+      if (it.flag) body.append(el("div", MEMIMP_FLAGS[it.flag], "meta"));
+      li.append(box, body);
+      li.addEventListener("click", (ev) => { if (ev.target !== box && !box.disabled) { box.checked = !box.checked; box.dispatchEvent(new Event("change")); } });
+      list.append(li);
+    }
+    list.hidden = !memimp.items.length;
+    $("memimp-save-row").hidden = !memimp.items.length;
+    memimpCount();
+    const held = memimp.items.filter((i) => i.flag).length;
+    $("memimp-msg").textContent = !memimp.items.length ? "Found nothing to import. Paste the whole answer, one item per line."
+      : `Found ${memimp.items.length}. Untick anything you don't want kept${held ? `; ${held} need a look` : ""}.${res.truncated ? " The text was too long, so only the start was read." : ""}`;
+  } catch (err) { $("memimp-msg").textContent = `Couldn't read it: ${err.message}`; }
+  $("memimp-preview").disabled = false;
+});
+$("memimp-cancel").addEventListener("click", () => { $("memimp-text").value = ""; $("memimp-msg").textContent = ""; memimpReset(); });
+$("memimp-save").addEventListener("click", async () => {
+  const items = memimp.items.filter((i) => i.on).map(({ subject, statement }) => ({ subject, statement }));
+  if (!items.length) return;
+  $("memimp-save").disabled = true;
+  try {
+    const res = await api("/api/memory/import", { method: "POST", body: { assistant: memimp.assistant, items } });
+    $("memimp-msg").textContent = `Saved ${res.added} ${res.added === 1 ? "memory" : "memories"} from ${MEMIMP_GUIDES[memimp.assistant].name}.` +
+      (res.skipped ? ` ${res.skipped} left out as repeats or unsafe.` : "");
+    $("memimp-text").value = "";
+    memimpReset();
+    await loadMemory();
+    refreshBadges();
+  } catch (err) {
+    $("memimp-msg").textContent = `Couldn't save: ${err.message}`;
+    $("memimp-save").disabled = false;
+  }
 });
 
 // Import a saved database (one recovered from an old volume) into the unlocked storage.

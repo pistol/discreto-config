@@ -813,3 +813,26 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 }
 #voice-rate { width: 120px; vertical-align: middle; accent-color: var(--accent); }
 #voice-rate-v { font-variant-numeric: tabular-nums; color: var(--muted); }
+
+/* Memory: import from another assistant */
+.memimp { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.memimp > summary { cursor: pointer; font-size: 15px; padding: 4px 0; }
+.memimp-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 6px; margin: 10px 0 4px; }
+.memimp-pick button { padding: 8px 4px; font-size: 14px; min-height: 44px; }
+.memimp-pick button[aria-checked="true"] { font-weight: 600; border-color: var(--fg); background: var(--surface); }
+.memimp-steps { margin: 8px 0; padding-left: 20px; font-size: 14px; line-height: 1.45; }
+.memimp-steps li { margin: 4px 0; }
+.memimp-prompt { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; }
+.memimp-prompt pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.4;
+  background: var(--surface); border-radius: 8px; padding: 8px 10px; max-height: 9.5em; overflow: auto; }
+.memimp-prompt button { align-self: flex-start; }
+.memimp textarea { width: 100%; box-sizing: border-box; font-size: 14px; }
+.memimp-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.memimp-row .primary { margin-left: auto; min-height: 44px; }
+.memimp-file { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
+.memimp-file input { font-size: 13px; padding: 4px; max-width: 100%; }
+.memimp-list { margin: 4px 0; max-height: 50vh; overflow: auto; }
+.memimp-list li { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.memimp-list li input { margin-top: 3px; flex: none; width: 18px; height: 18px; }
+.memimp-list li .meta { font-size: 12px; }
+.memimp-list li.blocked { color: var(--muted); }
