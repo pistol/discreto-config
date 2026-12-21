@@ -18,7 +18,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.120";
+const PAGE_VERSION = "0.0.121";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -5440,7 +5440,7 @@ function paintVerify(stateName) {
 const PRIVACY_POINTS = [
   "Your messages are encrypted to a key this page checked against the enclave's attestation.",
   "Discreto reads your mail inside the enclave, and keeps chats and memory on a disk only your storage key unlocks.",
-  "To answer, it sends mail text to the model you pick. Tinfoil models run in attested enclaves. Venice and Phala are third-party routes, with the checks shown below.",
+  "To answer, it sends mail text to the model you pick. Every model runs in Tinfoil's attested enclaves.",
   "If you connect Claude, Claude gets Discreto's answers, not your raw mail.",
 ];
 
@@ -5463,7 +5463,7 @@ function privacyExplainer() {
     el("span", "⇄", "vd-arrow"),
     node("Discreto enclave", ["Agent and mail tools", "Storage only your key opens"]),
     el("span", "⇄", "vd-arrow"),
-    node("Model you pick", ["Tinfoil: attested enclave", "Venice, Phala: checks below"]),
+    node("Model you pick", ["Tinfoil: attested enclave"]),
   );
   box.append(list, flow);
   return box;

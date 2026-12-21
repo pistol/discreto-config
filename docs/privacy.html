@@ -10,7 +10,7 @@
 <body>
 <main class="doc">
   <h1>Discreto privacy policy</h1>
-  <p>Last updated: December 14, 2026</p>
+  <p>Last updated: December 21, 2026</p>
 
   <p>Discreto is a private, invitation-only email assistant. Valentin Pistol runs it for himself and a small number of people he invites. This page explains what it reads, where that happens, what it keeps and what it never does.</p>
 
@@ -24,7 +24,7 @@
   <h2>Where your data is processed</h2>
   <ul>
     <li>Discreto runs inside a Tinfoil confidential container: sealed AMD SEV-SNP hardware whose running code is checked against a signed, publicly logged release. Your browser checks this before it sends anything, and your mail is decrypted only inside it.</li>
-    <li>To answer you, Discreto sends email text to the AI model you pick. Tinfoil's models run in their own attested enclaves and don't keep or train on what they process. Venice and Phala are optional third-party routes, and the model menu says what Discreto can and can't check about each.</li>
+    <li>To answer you, Discreto sends email text to the AI model you pick. Tinfoil's models run in their own attested enclaves and don't keep or train on what they process.</li>
     <li>Web search is optional. When Discreto searches, the query goes through Tinfoil's enclave to a search provider (Exa), after email addresses, phone numbers, account numbers and secrets are stripped from it. Names stay in, and Exa doesn't learn who asked.</li>
     <li>If you connect Claude, Claude receives Discreto's answers, which can quote your email.</li>
     <li>This website is served by GitHub Pages. GitHub sees that you load the page, not your mail. When you sign in with Google, Google sends you back through this site with a one-time code. The code is useless without a secret that never leaves the enclave.</li>
