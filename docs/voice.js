@@ -16,7 +16,9 @@ export const RELISTEN_MS = 350;          // conversation: wait this long after a
 export const IDLE_LISTEN_S = 15;         // conversation: stop listening after this long with nothing said          // question and answer pairs sent back as context
 const FRAME = 2048;                      // samples per mic frame, ~43 ms at 48 kHz
 const PREROLL_MS = 400;                  // kept from before speech is noticed, so no word is cut
-const TAP_MS = 300;                      // a press shorter than this is a tap: talk until you stop
+const TAP_MS = 300;
+const NAP_S = 45;                        // the mic closes after this long with nothing going on
+const STALL_MS = 30000;                  // a reply that sends nothing for this long is given up                      // a press shorter than this is a tap: talk until you stop
 
 // ---- Small pure helpers (tested in tests/web/voice.test.mjs) ----
 
@@ -90,7 +92,7 @@ export function lineReader() {
 // Notices speech in mic levels: "start" once loud enough for long enough, "end" after a pause.
 // The floor follows the room's quiet level, so a noisy room needs a louder voice.
 export class SpeechGate {
-  constructor({ startMs = 250, endMs = 800, minLevel = 0.03, endLevel = 0.015, ratio = 4 } = {}) {
+  constructor({ startMs = 250, endMs = 650, minLevel = 0.03, endLevel = 0.015, ratio = 4 } = {}) {
     Object.assign(this, { startMs, endMs, minLevel, endLevel, ratio });
     this.floor = 0.005;
     this.reset();
@@ -154,8 +156,45 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   const gate = new SpeechGate();
   const interruptGate = new SpeechGate({ startMs: 250 });
   let pressAt = 0, stopTimer = null, relistenTimer = null;
+  // Napping: the mic is closed (and with it the phone's mic indicator) after a quiet spell in
+  // "ready"; the next press opens it again.
+  let napping = false, napTimer = null, waking = null, synthPoll = null;
 
-  const set = (s) => { if (state !== s) { state = s; onState(s); } };
+  const set = (s) => {
+    if (state === s) return;
+    state = s;
+    clearTimeout(napTimer);
+    if (s === "ready") napTimer = setTimeout(nap, NAP_S * 1000);
+    onState(s);
+  };
+
+  function nap() {
+    if (!ctx || state !== "ready" || rec || turn || napping) return;
+    napping = true;
+    try { src?.disconnect(); } catch { /* gone */ }
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = src = null;
+    ctx.suspend?.().catch(() => {});
+  }
+
+  // Open the mic again after a nap. Resolves once it listens.
+  function wake() {
+    if (!napping) return Promise.resolve();
+    if (waking) return waking;
+    const mine = ctx;
+    waking = (async () => {
+      if (mine.state !== "running") await mine.resume().catch(() => {});
+      const got = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      if (ctx !== mine) { got.getTracks().forEach((t) => t.stop()); throw Object.assign(new Error("Voice closed."), { closed: true }); }
+      stream = got;
+      src = ctx.createMediaStreamSource(stream);
+      src.connect(proc);
+      if (micTap) src.connect(micTap);
+      napping = false;
+    })().finally(() => { waking = null; });
+    return waking;
+  }
 
   async function open() {
     if (ctx) return;
@@ -193,6 +232,14 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       src.connect(micTap); micTap.connect(sink);
       outBus.connect(outTap); outTap.connect(ctx.destination);
     } catch { micTap = outBus = outTap = null; }   // no analysers: the reply plays straight out
+    // A phone call, Siri or another app takes the audio away: scheduled sound never ends then,
+    // so a reply under way is ended instead of leaving the panel on "Speaking".
+    mine.onstatechange = () => {
+      if (ctx === mine && mine.state !== "running" && !napping && (state === "speaking" || state === "sending")) {
+        interrupt();
+        set("ready");
+      }
+    };
     chime("start");
     // iPhone voices: Safari speaks only after a first utterance from a tap, and opening the
     // panel is one. A silent, empty one does it.
@@ -230,6 +277,10 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     rec = null;
     clearTimeout(stopTimer);
     clearTimeout(relistenTimer);
+    clearTimeout(napTimer);
+    clearInterval(synthPoll);
+    synthPoll = null;
+    napping = false;
     try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); micTap?.disconnect(); outBus?.disconnect(); outTap?.disconnect(); } catch { /* already gone */ }
     stream?.getTracks().forEach((t) => t.stop());
     // Let the closing sound finish before the audio stops.
@@ -258,7 +309,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
         set("ready");
         chime("end");
         onIdle();
-      } else if ((performance.now() - rec.started) / 1000 > MAX_SECONDS) finishRecording();
+      } else if ((performance.now() - rec.started) / 1000 > MAX_SECONDS) finishRecording(true);
       return;
     }
     if (state === "speaking" && bargeIn() && interruptGate.feed(level, ms) === "start") {
@@ -275,7 +326,8 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     set("listening");
   }
 
-  function finishRecording() {
+  // timedOut: the recording hit its longest length rather than being sent.
+  function finishRecording(timedOut = false) {
     const r = rec;
     rec = null;
     if (!r) return;
@@ -283,7 +335,9 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     const all = new Float32Array(total);
     let o = 0;
     for (const f of r.frames) { all.set(f, o); o += f.length; }
-    if (total / ctx.sampleRate < 0.3 || (!r.spoke && rms(all) < 0.004)) {
+    // Hands free with no speech noticed by the time it ran out is room noise: a speech-to-text
+    // model makes words up from that, so it isn't sent.
+    if (total / ctx.sampleRate < 0.3 || (!r.spoke && (rms(all) < 0.004 || (timedOut && r.handsFree)))) {
       set("ready");
       // Hands free, nothing said: no message, and a conversation simply keeps listening.
       if (r.handsFree || r.auto) { if (conversation()) startRecording({ handsFree: true, auto: true }); }
@@ -299,6 +353,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   // talk; a quick tap listens until you pause.
   function press() {
     if (!ctx) return;
+    if (napping) {
+      // The mic was closed: open it and listen until a pause, as after a tap.
+      wake().then(() => { if (ctx && !rec && !turn) startRecording({ handsFree: true }); })
+        .catch((err) => { if (!err?.closed) onError(err?.message || "Couldn't open the microphone."); });
+      return;
+    }
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     pressAt = performance.now();
     if (rec) { finishRecording(); pressAt = 0; return; }   // a second tap sends
@@ -322,8 +382,16 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     const t = turn;
     cancelTurn();
     // What it got to say before you cut in is what the next turn knows it said.
-    if (t?.heard) history = historyAfter(history, t.heard, t.said.join(" "));
-    if (t?.heard && !t.viaChat) addLog(t.heard, t.said.join(" "));
+    const heardSaid = t ? spokenSoFar(t) : "";
+    if (t?.heard) history = historyAfter(history, t.heard, heardSaid);
+    if (t?.heard && !t.viaChat) addLog(t.heard, heardSaid);
+  }
+
+  // The parts of a reply whose sound had started when it was cut off: the rest was never heard,
+  // so the next turn shouldn't take it as said. Each say is stamped with when its sound starts.
+  function spokenSoFar(t) {
+    const now = ctx ? ctx.currentTime : 0;
+    return (t.says || []).filter((x) => x.at != null && x.at <= now + 0.05).map((x) => x.text).join(" ");
   }
 
   function addLog(heard, said) {
@@ -352,6 +420,8 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       turn.firstSound = Math.round(performance.now() - turn.stoppedAt + wait);
       onFirstSound(turn.firstSound);
     }
+    const due = turn?.says?.find((x) => x.at == null);
+    if (due) due.at = Math.max(playAt, ctx.currentTime + 0.03);   // when this say's first sound plays
     const buf = ctx.createBuffer(1, data.length, rate);
     buf.getChannelData(0).set(data);
     const node = ctx.createBufferSource();
@@ -384,16 +454,32 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     u.rate = Math.min(2, Math.max(0.5, Number(dv.rate) || 1));
     const t = turn;
     const node = { stop: () => synth.cancel(), onended: null, synth: true };
+    const mark = t?.says?.find((x) => x.at == null && x.text === text);
     u.onstart = () => {
+      if (mark && ctx) mark.at = ctx.currentTime;
       if (t && t === turn && t.firstSound == null) {
         t.firstSound = Math.round(performance.now() - t.stoppedAt);
         onFirstSound(t.firstSound);
       }
     };
     u.onend = u.onerror = () => { if (playing.delete(node)) maybeDone(); };
+    node.u = u;   // held, or some browsers drop the utterance and never send its end
     playing.add(node);
     synth.speak(u);
     set("speaking");
+    // Safari sometimes sends no end at all (after a cancel, say): once nothing is speaking or
+    // queued, the device voice's part of the reply is over.
+    if (!synthPoll) {
+      synthPoll = setInterval(() => {
+        const left = [...playing].filter((n) => n.synth);
+        if (!left.length) { clearInterval(synthPoll); synthPoll = null; return; }
+        if (!synth.speaking && !synth.pending) {
+          left.forEach((n) => playing.delete(n));
+          clearInterval(synthPoll); synthPoll = null;
+          maybeDone();
+        }
+      }, 1000);
+    }
   }
 
   function maybeDone() {
@@ -424,9 +510,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     if (!t.heard) return { quiet: true };
     onHeard(t.heard, t.models);
     const asked = performance.now();
+    t.watch(false);
     const reply = await askChat(t.heard);
     if (t.cancelled) return null;
-    if (!reply) return { quiet: true };
+    // No reply: the chat said why itself (busy, failed, cut off), so this says nothing more.
+    if (!reply) return { quiet: true, told: true };
+    t.watch(true);
     t.chatTiming = { stt_ms: h.stt_ms, chat_ms: Math.round(performance.now() - asked) };
     const body = models ? { text: reply, models } : { text: reply };
     if (cards()) body.ui = true;
@@ -438,9 +527,25 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       stoppedAt, firstSound: null, models: null };
     turn = t;
     set("sending");
+    // A reply that goes quiet (a stuck model or voice) is given up after STALL_MS, so the panel
+    // doesn't sit on "Thinking" for minutes. Each piece that arrives starts the wait again; a
+    // chat reply being written doesn't count, since that's the chat's own work.
+    let stall = null;
+    t.watch = (on) => {
+      clearTimeout(stall);
+      if (!on) return;
+      stall = setTimeout(() => {
+        if (t.cancelled || t !== turn) return;
+        t.error = "Voice stopped answering, so I gave up on that one.";
+        t.stalled = true;
+        t.abort.abort();
+        t.reader?.cancel().catch(() => {});
+      }, STALL_MS);
+    };
     let res;
     const chat = useChat() && hear && askChat && speak;
     t.viaChat = Boolean(chat);
+    t.watch(true);
     try {
       const models = picks();
       if (chat) {
@@ -448,6 +553,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
         if (!out) return;
         if (out.quiet) {
           turn = null; set("ready");
+          if (out.told) return;
           if (conversation()) startRecording({ handsFree: true, auto: true });
           else onError("I didn't catch that.");
           return;
@@ -460,8 +566,9 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
         res = await send(body, t.abort.signal);
       }
     } catch (err) {
+      t.watch(false);
       if (t.cancelled) return;
-      turn = null; set("ready"); onError(err?.message || "Voice failed."); return;
+      turn = null; set("ready"); onError(t.stalled ? t.error : err?.message || "Voice failed."); return;
     }
     if (t.cancelled) { res.body?.cancel().catch(() => {}); return; }
     if (!res.ok) {
@@ -474,7 +581,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     const handle = (ev) => {
       if (t.cancelled) return;
       if ("heard" in ev) { t.heard = ev.heard; t.models = ev.models || null; onHeard(ev.heard, t.models); }
-      else if ("say" in ev) { t.said.push(ev.say); onSay(ev.say); if (deviceVoice()) speakHere(ev.say); }
+      else if ("say" in ev) {
+        t.said.push(ev.say);
+        (t.says ||= []).push({ text: ev.say, at: null });
+        onSay(ev.say);
+        if (deviceVoice()) speakHere(ev.say);
+      }
       else if ("pcm" in ev) play(ev.pcm, ev.rate || 24000);
       else if ("ui" in ev) { if (cards()) onUi(ev.ui); }
       else if ("error" in ev) { t.error = ev.error; }
@@ -491,6 +603,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
         for (;;) {
           const { done, value } = await t.reader.read();
           if (done || t.cancelled) break;
+          t.watch(true);
           lines.push(dec.decode(value, { stream: true })).forEach(handle);
         }
       } else {
@@ -500,6 +613,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     } catch (err) {
       if (!t.cancelled) t.error = t.error || "The connection dropped.";
     }
+    t.watch(false);
     if (t.cancelled) return;
     t.ended = true;
     if (t.error) onError(t.error);
@@ -517,14 +631,18 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     get deviceSpeaking() { for (const n of playing) if (n.synth) return true; return false; },
     get history() { return history; },
     // Start listening as if the reply had just ended (conversation mode switched on).
-    listen() { if (ctx && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: true }); },
+    listen() {
+      const go = () => { if (ctx && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: true }); };
+      if (napping) wake().then(go).catch(() => {}); else go();
+    },
     // Words from a tap on a live card, sent as your next turn: it cuts in like pressing does.
     say(words) {
       const w = String(words || "").trim().slice(0, 1000);
       if (!ctx || !w) return;
       interrupt();
       rec = null;
-      runTurn(null, performance.now(), w);
+      if (napping) wake().then(() => { if (ctx && !turn) runTurn(null, performance.now(), w); }).catch(() => {});
+      else runTurn(null, performance.now(), w);
     },
     get log() { return log; },
     clearHistory() { history = []; log = []; },

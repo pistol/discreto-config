@@ -18,7 +18,7 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=8";
+import { createVoice, timingLine, transcript } from "./voice.js?v=9";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=2";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.132";
+const PAGE_VERSION = "0.0.133";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -2556,7 +2556,11 @@ function showTab(name) {
   // Every tab shares the page's scroll: a newly opened tab starts at its top (Chat at its end).
   const changed = $(`tab-${name}`).hidden;
   if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "chat" ? location.pathname + location.search : `#${name}`);
-  document.querySelectorAll("nav button[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll("nav button[data-tab]").forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
   $("settings-btn").classList.toggle("active", name === "settings");
   document.querySelectorAll(".tab").forEach((t) => { t.hidden = t.id !== `tab-${name}`; });
   if (changed) { if (name === "chat") scrollToEnd(); else window.scrollTo(0, 0); }
@@ -2770,11 +2774,15 @@ function modelIcon(m) {
   return span;
 }
 
-function menuRow(content, { selected = false, onPick, cls = "" } = {}) {
+function menuRow(content, { selected, onPick, cls = "" } = {}) {
   const b = el("button", null, `m-row${selected ? " selected" : ""}${cls ? " " + cls : ""}`);
   b.type = "button";
-  b.setAttribute("role", "menuitemradio");
-  b.setAttribute("aria-checked", String(selected));
+  // A row that is one of a set of choices reads as checked or not; an action is a plain item.
+  if (selected === undefined) b.setAttribute("role", "menuitem");
+  else {
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(Boolean(selected)));
+  }
   b.append(...content);
   if (selected) b.append(icon(ICON_CHECK));
   b.addEventListener("click", (e) => { e.stopPropagation(); onPick(); });
@@ -2984,7 +2992,14 @@ function placeModelMenu() {
   }
 }
 window.addEventListener("resize", placeModelMenu);
+// A menu closing with focus inside it would drop focus to the top of the page: put it back
+// on the button that opened the menu.
+function keepFocus(menu, trigger) {
+  if (!menu.hidden && menu.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+}
+
 function closeModelMenu() {
+  keepFocus($("model-menu"), $("model-trigger"));
   $("model-menu").hidden = true;
   showEffort = false;
   $("model-trigger").setAttribute("aria-expanded", "false");
@@ -3664,6 +3679,7 @@ function paintPersona() {
   b.setAttribute("aria-label", label);
 }
 function closePersonaMenu() {
+  keepFocus($("persona-menu"), $("persona-btn"));
   $("persona-menu").hidden = true;
   $("persona-btn").setAttribute("aria-expanded", "false");
 }
@@ -4043,6 +4059,7 @@ function resumeTurn(id, turn, prompt = "") {
   })();
 }
 function closeChatsMenu() {
+  keepFocus($("chats-menu"), $("chat-list"));
   $("chats-menu").hidden = true;
   $("chat-list").setAttribute("aria-expanded", "false");
 }
@@ -4074,6 +4091,24 @@ function placeMenu(menu, trigger) {
   const up = above > below;
   menu.classList.toggle("up", up);
   menu.style.maxHeight = `${Math.max(160, Math.min(up ? above : below, vh * 0.7))}px`;
+  // Sideways too: on a phone the menu spans the screen 12px from each side; wider, it moves
+  // back on screen if it would run off either edge.
+  const vw = document.documentElement.clientWidth;
+  const host = menu.offsetParent || menu.parentElement;
+  menu.style.width = ""; menu.style.left = ""; menu.style.right = "";
+  if (!host) return;
+  if (vw <= 560) {
+    menu.style.width = `${vw - 24}px`;
+    menu.style.left = `${12 - host.getBoundingClientRect().left}px`;
+    menu.style.right = "auto";
+    return;
+  }
+  const box = menu.getBoundingClientRect();
+  const shift = box.left < 12 ? 12 - box.left : box.right > vw - 12 ? (vw - 12) - box.right : 0;
+  if (shift) {
+    menu.style.left = `${box.left + shift - host.getBoundingClientRect().left}px`;
+    menu.style.right = "auto";
+  }
 }
 
 // An eye with a line through it.
@@ -4439,7 +4474,7 @@ function paintVoiceModes() {
   $("voice-chat-pick").hidden = chat;   // the chat's own model answers
   $("voice-tochat").hidden = chat || !(voice?.log.length);
   $("voice-note").textContent = chat
-    ? "What you say goes into this chat, and the chat's model answers, with your mail. Its reply is spoken. Press to cut in."
+    ? "Your words go to this chat, which can read your mail. Replies are read aloud. Tap to cut in."
     : "Hold to talk, or tap and talk. Press again to cut in. This voice can't read your mail, and nothing is saved.";
 }
 
@@ -4456,7 +4491,7 @@ function voiceState(state) {
   bubbleView?.wake();
   $("voice-stop").hidden = !(state === "speaking" || state === "sending");
   $("voice-status").textContent = voiceWords(state);
-  $("voice-talk").setAttribute("aria-label", state === "listening" ? "Send" : state === "speaking" ? "Interrupt and talk" : "Hold to talk");
+  $("voice-talk").setAttribute("aria-label", state === "listening" ? "Send" : state === "speaking" ? "Interrupt and talk" : voiceWords("ready"));
 }
 
 async function openVoice() {
@@ -4491,8 +4526,13 @@ async function openVoice() {
   voiceState("off");
   paintVoiceModes();
   try {
+    // The audio starts first, while this is still the tap itself: iPhone Safari only lets a
+    // page's sound and the first device-voice utterance start from a tap, and a session can
+    // take a few seconds to open.
+    const opening = voice.open();
+    opening.catch(() => {});   // handled below; this only stops a failure while the session opens counting as unhandled
     await ensureSession();
-    await voice.open();
+    await opening;
     if ($("voice-convo").checked) voice.listen();   // a conversation starts listening right away
   } catch (err) {
     if (err.closed) return;   // closed again before the microphone opened
@@ -4850,6 +4890,7 @@ $("chat-input").addEventListener("paste", (e) => {
 
 // The + button: a new chat, or a new incognito one.
 function closeNewMenu() {
+  keepFocus($("new-menu"), $("chat-new"));
   $("new-menu").hidden = true;
   $("chat-new").setAttribute("aria-expanded", "false");
 }
@@ -4876,6 +4917,16 @@ $("chat-new").addEventListener("click", (e) => {
 $("new-menu").addEventListener("click", (e) => e.stopPropagation());
 menuKeys($("new-menu"), $("chat-new"), closeNewMenu);
 document.addEventListener("click", () => { if (!$("new-menu").hidden) closeNewMenu(); });
+// iPhone Safari often sends no click for a tap on plain text, so a tap outside an open menu
+// closes it on the press itself. A press on the menu or its own button is left to their clicks.
+document.addEventListener("pointerdown", (e) => {
+  for (const [menu, trigger, close] of [["model-menu", "model-trigger", closeModelMenu],
+    ["chats-menu", "chat-list", closeChatsMenu], ["persona-menu", "persona-btn", closePersonaMenu],
+    ["new-menu", "chat-new", closeNewMenu]]) {
+    const m = $(menu), t = $(trigger);
+    if (m && !m.hidden && !m.contains(e.target) && !(t && t.contains(e.target))) close();
+  }
+});
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("new-menu").hidden) closeNewMenu(); });
 
 for (const q of SUGGESTIONS) $("suggestions").append(button(q.label, () => sendChat(q.prompt || q.label), "chip-btn"));
@@ -6365,7 +6416,10 @@ function historyRow(r) {
   try { title = describeStep(r).title; } catch { title = first(r.reason, 120); }
   const verb = r.status === "approved" ? "" : "Denied · ";
   const res = r.status === "approved" && r.result ? ` · ${resultWords(r.tool, r.result).replace(/\.$/, "")}` : "";
-  const main = el("div", null, "h-main");
+  // A button, so the row opens by keyboard and VoiceOver says whether it's open.
+  const main = el("button", null, "h-main");
+  main.type = "button";
+  main.setAttribute("aria-expanded", "false");
   main.append(el("div", title, "h-title"), el("div", `${verb}${since(r.decided || r.created)}${res}`, "h-meta"));
   const side = el("div", null, "h-side");
   const detail = el("div", null, "h-detail");
@@ -6373,7 +6427,11 @@ function historyRow(r) {
   if (r.can_undo && !r.undone) detail.append(el("div", `Undo would ${r.undo.charAt(0).toLowerCase()}${r.undo.slice(1)}`, "undo-would"));
   else if (r.status === "approved" && r.why_not && !r.undone) detail.append(el("div", `No undo: ${r.why_not}.`, "meta"));
   detail.append(el("div", r.reason, "meta"));
-  main.addEventListener("click", () => { detail.hidden = !detail.hidden; li.classList.toggle("open", !detail.hidden); });
+  main.addEventListener("click", () => {
+    detail.hidden = !detail.hidden;
+    li.classList.toggle("open", !detail.hidden);
+    main.setAttribute("aria-expanded", String(!detail.hidden));
+  });
 
   const note = (text, cls) => { side.replaceChildren(el("span", text, `h-note ${cls || ""}`)); };
   if (r.undone) {
@@ -6392,6 +6450,7 @@ function historyRow(r) {
         armed = Date.now();
         b.textContent = "Confirm";
         detail.hidden = false;
+        main.setAttribute("aria-expanded", "true");
         li.classList.add("open");
         timer = setTimeout(() => { armed = 0; b.textContent = label; }, 5000);
         return;
@@ -6496,7 +6555,9 @@ async function loadSpeed() {
         el("td", ms(r.p50)), el("td", ms(r.p95)), el("td", ms(r.max)));
       tb.append(tr);
     }
-    det.append(tb);
+    const wrap = el("div", null, "table-wrap");   // scrolls sideways on a phone, not the page
+    wrap.append(tb);
+    det.append(wrap);
   };
   table("On your device, end to end", t.client || []);
   table("Inside Discreto", (t.server || []).filter((r) => !r.key.startsWith("tool ")));
@@ -6562,6 +6623,9 @@ function paintVerify(stateName) {
     : stateName === "bad" ? "Enclave not verified. Show why" : "Checking the enclave";
   b.title = label;
   b.setAttribute("aria-label", label);
+  // Not by colour alone: a failed check shows an exclamation mark in the shield, not a tick.
+  const mark = b.querySelectorAll("svg path")[1];
+  if (mark) mark.setAttribute("d", stateName === "bad" ? "M12 7.5v5M12 15.8v.4" : "M9 12l2 2 4-4");
 }
 
 // How a chat stays private, end to end: what the checks below protect.

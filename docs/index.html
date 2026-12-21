@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=63">
+  <link rel="stylesheet" href="styles.css?v=64">
   <link rel="stylesheet" href="feed.css?v=1">
   <!-- Fetch the modules app.js imports at once, not one level later. Keep in step with its imports. -->
   <link rel="modulepreload" href="vendor/tinfoil-1.4.0.js?v=4">
@@ -25,7 +25,7 @@
   <link rel="modulepreload" href="session.js?v=2">
   <link rel="modulepreload" href="member.js?v=2">
   <link rel="modulepreload" href="reach.js?v=2">
-  <link rel="modulepreload" href="voice.js?v=8">
+  <link rel="modulepreload" href="voice.js?v=9">
   <link rel="modulepreload" href="genui.js?v=1">
   <link rel="modulepreload" href="avatar.js?v=1">
   <link rel="modulepreload" href="voiceviz.js?v=1">
@@ -188,7 +188,7 @@
       <div id="chat-head" class="chat-head" hidden></div>
       <div id="messages" class="messages"></div>
       <div id="decisions" class="decisions" hidden></div>
-      <div id="thinking" class="thinking" hidden><span class="spinner"></span> <span id="thinking-text">Thinking...</span></div>
+      <div id="thinking" class="thinking" role="status" hidden><span class="spinner"></span> <span id="thinking-text">Thinking...</span></div>
       <div class="composer-wrap">
         <div id="voice-panel" class="voice-panel" data-state="off" hidden>
           <div class="voice-top">
@@ -219,7 +219,7 @@
           <p id="voice-timing" class="voice-timing"></p>
           <button type="button" id="voice-talk" class="voice-talk" aria-label="Hold to talk"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
           <button type="button" id="voice-stop" class="voice-stop" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg> Stop</button>
-          <p id="voice-note" class="voice-note">What you say goes into this chat, and the chat's model answers, with your mail. Its reply is spoken. Press to cut in.</p>
+          <p id="voice-note" class="voice-note">Your words go to this chat, which can read your mail. Replies are read aloud. Tap to cut in.</p>
         </div>
         <form id="chat-form" class="composer">
           <div id="queue-row" class="queue-row" aria-live="polite" hidden></div>
@@ -425,6 +425,6 @@
 
   <p id="watermark" class="watermark" aria-hidden="true"></p>
 
-  <script type="module" src="app.js?v=138"></script>
+  <script type="module" src="app.js?v=139"></script>
 </body>
 </html>

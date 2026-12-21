@@ -141,7 +141,7 @@ ul.history { list-style: none; padding: 0; margin: 8px 0; border: 1px solid var(
 .h-row { display: grid; grid-template-columns: 9.5em 1fr auto; gap: 4px 10px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); }
 .h-row:first-child { border-top: 0; }
 .h-row > .chip { justify-self: start; }
-.h-main { min-width: 0; cursor: pointer; }
+.h-main { min-width: 0; cursor: pointer; display: block; width: 100%; text-align: left; border: 0; padding: 0; background: none; color: inherit; font: inherit; border-radius: 6px; }
 .h-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .h-meta { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .h-row.open .h-title, .h-row.open .h-meta { white-space: normal; }
@@ -434,7 +434,6 @@ ul.plan-cards { list-style: none; margin: 4px 0 0; padding: 0; }
    Ask about this button on decision cards. */
 .chats-pick { position: relative; }
 .chats-menu { right: auto; left: -8px; font-family: inherit; }
-@media (max-width: 560px) { .chats-menu { right: auto; left: -50px; } }
 .m-head { font-size: 12px; color: var(--muted); padding: 6px 12px 4px; }
 .m-empty { font-size: 13px; color: var(--muted); padding: 8px 12px; }
 .m-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -974,3 +973,23 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 .conn-add select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-height: 40px; }
 .conn-hosts li { font-family: ui-monospace, monospace; font-size: 13px; padding: 6px 0; }
 .conn-toggle { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+/* Light mode: the tan accent is a fill colour; as text or an icon on white it barely shows
+   (about 1.5:1), so the selected tab, the plan's step list and a picked menu row's tick use
+   the dark link colour there. Dark mode keeps the accent. */
+@media (prefers-color-scheme: light) {
+  .phone-tabs .rail button.active, .plan-steps > summary, .m-row.selected > .ico:last-child { color: var(--link); }
+}
+/* Dark mode: white on the light red and blue badges reads poorly (under 4:1), so the numbers
+   sit on deeper fills there. */
+@media (prefers-color-scheme: dark) {
+  .count { background: #c4322a; }
+  .count.info, .count.dot, .count.word { background: #2563eb; }
+}
+/* Touch: the controls the earlier rules missed get a finger-sized target, and no text box,
+   picker or select is under 16px, which makes iPhone Safari zoom the page in. */
+@media (pointer: coarse) {
+  .voice-models select, .archive-bar select, .in-ios-app :is(input, textarea, select) { font-size: max(16px, 1em); }
+  .person-actions .icon-btn { width: 44px; height: 44px; }
+  .archive-sources .src button, .avatar-chip, .dec-btn { min-height: 44px; }
+  .archive-sources .src button { font-size: 14px; }
+}
