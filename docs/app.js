@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.140";
+const PAGE_VERSION = "0.0.141";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -4128,6 +4128,8 @@ async function openChat(id) {
   chatAbout = null;
   currentAbout = chat.about || null;
   chatTitle = chat.title;
+  // This page was waiting on a reply here (saved across a reload) that is no longer running.
+  const lostTurn = id === prevChat && !chat.running_turn && pendingTurn?.turn;
   if (!chat.running_turn) pendingTurn = null;
   saveChat();
   // The same conversation opened again: its queue stays its queue, not "wasn't sent".
@@ -4157,6 +4159,10 @@ async function openChat(id) {
   showChatHead();
   loadDecisions();
   if (chat.running_turn) resumeTurn(chat.id, chat.running_turn, asked);
+  else if (lostTurn && (chat.messages || []).at(-1)?.who === "user") {
+    // A restart ended it before it answered: the question is saved, so offer to send it again.
+    addMessage("assistant", "No reply came back for that message. Tap Retry to send it again.", { cls: "error", prompt: asked });
+  }
   return true;
 }
 // A reply still being written when the conversation was reopened: show its steps live,
