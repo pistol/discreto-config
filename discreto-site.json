@@ -15,5 +15,7 @@
   "container_id": "4b4989ce-7a75-4977-9436-010a64c701de",
   "idle_minutes": 60,
   "web_domain": "discreto.valentin.pistol.net",
-  "owner_token_sha256": {}
+  "owner_token_sha256": {
+    "3b562bcaccadf59077d3f2d722bc905d1c86f50af2ecaf8d5146e87b73453cb0": "valentin"
+  }
 }
