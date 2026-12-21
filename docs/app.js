@@ -12,7 +12,7 @@ import { renderMarkdown } from "./markdown.js?v=4";
 import { generationCheck } from "./rollback.js?v=1";
 import { EXPORT_GUIDES, uploadExport, bytesText, snippetParts } from "./archive.js?v=1";
 import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=2";
-import { renderConnectors } from "./connectors.js?v=1";
+import { renderConnectors } from "./connectors.js?v=2";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.141";
+const PAGE_VERSION = "0.0.142";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -730,6 +730,39 @@ function paintStopped() {
   placeRail();
 }
 
+// A Start under way, kept across a reload: the page waits for it rather than calling Discreto
+// stopped while it boots, and a tap doesn't ask GitHub for a second start.
+const START_AT_KEY = "discreto.startAt";
+const START_WAIT_MS = 6 * 60 * 1000;
+function savedStartAt() {
+  const t = Number(localStorage.getItem(START_AT_KEY) || 0);
+  return t && Date.now() - t < START_WAIT_MS ? t : 0;
+}
+let startingTick = null;
+function waitForStart() {
+  const t0 = savedStartAt();
+  if (!t0) return false;
+  clearInterval(startingTick);
+  let n = 0;
+  const paint = () => { $("stopped-msg").textContent = `Discreto is starting (${Math.round((Date.now() - t0) / 1000)}s so far). This page signs you in when it's up.`; };
+  paint();
+  startingTick = setInterval(async () => {
+    if ($("stopped").hidden) { clearInterval(startingTick); return; }
+    if (!savedStartAt()) {
+      clearInterval(startingTick);
+      $("stopped-msg").textContent = "Discreto didn't come up after 6 minutes. Tap Start to try again.";
+      return;
+    }
+    paint();
+    if (++n % 3 === 0 && navigator.onLine && !document.hidden && (await isUp(2500))) {
+      clearInterval(startingTick);
+      localStorage.removeItem(START_AT_KEY);
+      location.reload();
+    }
+  }, 1000);
+  return true;
+}
+
 function showStopped() {
   paintStopped();
   $("gh-token").hidden = Boolean(ghSaved() || githubMem) || hasVault();
@@ -738,6 +771,7 @@ function showStopped() {
   for (const c of ["primary", "big"]) $("start-btn").classList.toggle(c, hasVault());
   $("stopped").hidden = false;
   noteNetwork();
+  if (!$("start-btn").disabled) waitForStart();
 }
 
 // Discreto stopped while this page was open: the same Start page as on a fresh visit.
@@ -757,7 +791,7 @@ function showStoppedPage() {
   $("topbar").hidden = false;
   $("idle-note").hidden = true;
   $("start-btn").disabled = false;
-  $("stopped-msg").textContent = "Discreto stopped. Starting it takes about a minute.";
+  $("stopped-msg").textContent = "Discreto stopped. Starting it takes about 2 minutes.";
   showStopped();
   syncApp();
   // It may only have looked stopped (no signal): come back by itself once it answers.
@@ -805,8 +839,13 @@ $("start-form").addEventListener("submit", async (e) => {
   // so the check never uses up the tap Face ID needs. Already starting (an earlier tap, a
   // timed start, an update): wait on that run instead of asking GitHub for another one.
   // Both questions at once, so a stopped Discreto doesn't cost a wait before GitHub is asked.
-  const [up, busy] = await Promise.all([isUp(2000), activeStart(START_REPO, START_WORKFLOW, gh)]);
+  const [up, running] = await Promise.all([isUp(2000), activeStart(START_REPO, START_WORKFLOW, gh)]);
+  // A start this device asked for a few minutes ago counts too: GitHub's run ends well before
+  // Discreto answers, and a second start would only begin the wait again.
+  const busy = running || savedStartAt();
+  clearInterval(startingTick);
   if (up) {
+    localStorage.removeItem(START_AT_KEY);
     if (startSecrets) await resumeAfterStart(startSecrets);
     else location.reload();
     return;
@@ -867,16 +906,18 @@ $("start-form").addEventListener("submit", async (e) => {
   $("gh-token").hidden = true;
   markStart("github");
   const t0 = busy || Date.now();
+  localStorage.setItem(START_AT_KEY, String(t0));
   // While it starts, a live check of this network: GitHub says when the Start run is done, and
   // a no-cors probe says whether Tinfoil and Discreto's own host answer here at all. A VPN that
   // drops them shows at once, instead of after 4 minutes of waiting.
   let startedAt = 0;
-  for (let n = 0; Date.now() - t0 < 240000; n++) {
+  for (let n = 0; Date.now() - t0 < 360000; n++) {
     // Tinfoil never has it up in under about 50 s (measured Dec 2026), so look every 3 s
     // until then and every second after, to notice it as soon as it answers.
     await sleep(Date.now() - t0 < 45000 ? 3000 : 1000);
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.${warn}`;
     if (await isUp(2500)) {
+      localStorage.removeItem(START_AT_KEY);
       markStart("boot");
       // Without saved keys there's nothing to carry over, so reload as before.
       if (!startSecrets) { location.reload(); return; }
@@ -886,6 +927,7 @@ $("start-form").addEventListener("submit", async (e) => {
     if (!startedAt && n % 2 === 1 && Date.now() - t0 < 45000 || !startedAt && n % 6 === 5) {
       const run = await startRun(START_REPO, START_WORKFLOW, gh, t0);
       if (run && !run.ok) {
+        localStorage.removeItem(START_AT_KEY);
         msg.textContent = `GitHub's start of Discreto failed. Check the latest workflow run in ${START_REPO} on GitHub.`;
         btn.disabled = false;
         return;
@@ -897,8 +939,9 @@ $("start-form").addEventListener("submit", async (e) => {
       if (why) { msg.textContent = why; btn.disabled = false; watchReachable(); return; }
     }
   }
+  localStorage.removeItem(START_AT_KEY);
   msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
-    ? `Discreto isn't up after 4 minutes. Check the workflow runs in ${START_REPO} on GitHub.`
+    ? `Discreto isn't up after 6 minutes. Check the workflow runs in ${START_REPO} on GitHub.`
     : NO_DISCRETO;
   btn.disabled = false;
   watchReachable();
@@ -1272,7 +1315,7 @@ function showMemberStopped() {
   paintStopped();
   $("start-form").hidden = true;
   $("stopped-msg").textContent = isMemberDevice()
-    ? "Discreto is stopped to save cost. Starting it takes about a minute."
+    ? "Discreto is stopped to save cost. Starting it takes about 2 minutes."
     : `Discreto is stopped right now. ${SHARED_NOTE}`;
   $("member-start").hidden = !isMemberDevice();
   $("stopped").hidden = false;
@@ -1431,7 +1474,7 @@ $("member-start").addEventListener("click", async () => {
   }
   clearInterval(stoppedPoll);
   const t0 = Date.now();
-  for (let n = 0; Date.now() - t0 < 240000; n++) {
+  for (let n = 0; Date.now() - t0 < 360000; n++) {
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.`;
     await sleep(3000);
     if (await isUp()) {
@@ -1445,7 +1488,7 @@ $("member-start").addEventListener("click", async () => {
     if (n % 3 === 2 && !(await tinfoilReachable())) { msg.textContent = NO_TINFOIL; b.disabled = false; return; }
   }
   msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
-    ? `Discreto isn't up after 4 minutes. ${SHARED_NOTE}`
+    ? `Discreto isn't up after 6 minutes. ${SHARED_NOTE}`
     : NO_DISCRETO;
   b.disabled = false;
 });
@@ -3682,20 +3725,13 @@ function stopButton(turn) {
 // An incognito chat's earlier turns go back with each message, files too. Discreto keeps only
 // what fits in 30 MB with this message's files, newest first, so the rest isn't uploaded at all.
 function incogHistory(sent) {
-  let used = sent.reduce((n, f) => n + Math.ceil((f.data?.length || 0) * 3 / 4), 0);
-  const out = [];
-  for (const h of incogTurns.slice(-20).reverse()) {
-    const files = [];
-    for (const f of h.attachments || []) {
-      const size = Math.ceil((f.data?.length || 0) * 3 / 4);
-      if (used + size > ATTACH_TOTAL) continue;
-      used += size;
-      files.push(f);
-    }
+  // Earlier files aren't sent again: their names go along, so the model knows they were there.
+  return incogTurns.slice(-20).map((h) => {
     const { attachments, ...rest } = h;
-    out.unshift(files.length ? { ...rest, attachments: files } : rest);
-  }
-  return out;
+    return attachments && attachments.length
+      ? { ...rest, attachments: attachments.map((f) => ({ name: f.name, type: f.type })) }
+      : rest;
+  });
 }
 
 async function sendChat(message, files = takeAttachments(), { spoken = false } = {}) {

@@ -996,3 +996,11 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 /* Table cells keep whole words: with overflow-wrap anywhere they squeeze to a letter's width
    instead of letting the table scroll sideways in its wrapper. */
 .md :is(th, td) { overflow-wrap: normal; }
+
+/* Connectors: a tile per service, then its name and words beside it */
+.conn-row { display: flex; gap: 12px; align-items: flex-start; }
+.conn-body { flex: 1; min-width: 0; }
+.conn-ico { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center;
+  font-weight: 700; font-size: 16px; letter-spacing: -0.02em; color: #fff;
+  background: linear-gradient(145deg, hsl(var(--h) var(--s, 62%) 52%), hsl(var(--h) var(--s, 62%) 38%)); }
+.conn-site { display: inline-block; margin: 2px 0 8px; font-size: 14px; color: var(--link); }

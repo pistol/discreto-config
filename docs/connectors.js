@@ -42,6 +42,30 @@ export function split(items) {
   };
 }
 
+// Each one's tile: a letter or two on a color of its own. Not the company's logo: the page
+// draws nothing it would have to fetch from someone else's server.
+const HUES = {
+  gmail: 4, icloud: 205, yahoo: 272, fastmail: 222, outlook: 208, proton: 262, websearch: 165, claude: 22,
+  "google-calendar": 216, "google-contacts": 200, "google-drive": 142, "google-tasks": 228, notion: -1,
+  dropbox: 214, todoist: 6, tavily: 190, "google-maps": 125, clawcall: 32, bluebubbles: 198, linq: 250,
+  sendblue: 205, "twilio-sms": 350, "telnyx-sms": 160, agentphone: 135,
+};
+const LETTERS = { websearch: "S", claude: "C", bluebubbles: "iM", "twilio-sms": "Tw", "telnyx-sms": "Tx" };
+export function tileFor(item) {
+  const name = String(item.name || "").replace(/^Google\s+/, "").replace(/^Use\s+\S+\s+in\s+/, "");
+  const letters = LETTERS[item.id] || (name.match(/[A-Za-z0-9]/) || ["?"])[0].toUpperCase();
+  let hue = HUES[item.id];
+  if (hue === undefined) hue = [...String(item.id || item.name || "")].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 360, 7);
+  return { letters, hue };
+}
+
+// "Learn more": the service's own public page, https only.
+export function siteOf(item) {
+  const s = String(item.site || "");
+  if (!/^https:\/\/[a-z0-9.-]+(\/[^\s"'<>]*)?$/i.test(s)) return null;
+  return { url: s, host: s.replace(/^https:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, "") };
+}
+
 // The address Claude needs to reach this Discreto as a connector.
 export const mcpAddress = (enclaveUrl) => `${String(enclaveUrl || "").replace(/\/+$/, "")}/mcp`;
 
@@ -77,10 +101,31 @@ export function renderConnectors(root, view, ui) {
     }
   };
 
+  const tile = (i) => {
+    const { letters, hue } = tileFor(i);
+    const t = el("span", letters, "conn-ico");
+    t.setAttribute("aria-hidden", "true");
+    // Set through the style object: the page's CSP refuses style attributes.
+    if (t.style?.setProperty) {
+      t.style.setProperty("--h", String(Math.max(0, hue)));
+      if (hue < 0) t.style.setProperty("--s", "0%");
+    }
+    return t;
+  };
+
   const privacyChip = (i) => el("span", i.privacy_label || "", `chip ${PRIVACY_TONE[i.privacy] || ""}`);
 
   function detail(i) {
     const box = el("div", null, "conn-detail");
+    const site = siteOf(i);
+    if (site) {
+      // Opened only when tapped, in a new tab, with no referrer.
+      const a = el("a", `Learn more at ${site.host}`, "conn-site");
+      a.href = site.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      box.append(a);
+    }
     const facts = el("dl", null, "conn-facts");
     const fact = (k, v) => { if (v) facts.append(el("dt", k), el("dd", v)); };
     fact("What leaves the enclave", i.data_out);
@@ -133,11 +178,14 @@ export function renderConnectors(root, view, ui) {
     const sum = el("summary");
     const head = el("div", null, "conn-head");
     head.append(el("strong", i.name), el("span", STATUS_TEXT[i.status] || i.status, `chip${i.status === "connected" ? " c-ok" : ""}`));
-    sum.append(head, el("span", i.summary || "", "conn-sum"));
     const meta = el("div", null, "conn-meta");
     meta.append(el("span", i.publisher || "", "meta"), privacyChip(i));
     if (i.status === "unavailable" && i.detail) meta.append(el("span", i.detail, "meta"));
-    sum.append(meta);
+    const body = el("div", null, "conn-body");
+    body.append(head, el("span", i.summary || "", "conn-sum"), meta);
+    const row = el("div", null, "conn-row");
+    row.append(tile(i), body);
+    sum.append(row);
     c.append(sum);
     let shown = false;   // the detail is built the first time the card opens
     c.addEventListener("toggle", () => { if (c.open && !shown) { shown = true; c.append(detail(i)); } });
@@ -154,9 +202,12 @@ export function renderConnectors(root, view, ui) {
       g.append(el("h3", title), ...rows.map(card));
       list.append(g);
     };
+    // Yours on top, then the rest by category, what can be added before what can't.
     group("Yours", yours);
-    group("Add", available);
-    group("Not available", unavailable);
+    for (const [id, name] of Object.entries(cats)) {
+      group(name, [...available, ...unavailable].filter((i) => i.category === id));
+    }
+    group("Other", [...available, ...unavailable].filter((i) => !cats[i.category]));
     if (!shown.length) list.append(el("p", "Nothing matches. You can add any server by its address below.", "meta"));
   }
 
