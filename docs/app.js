@@ -18,15 +18,15 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=9";
+import { createVoice, timingLine, transcript } from "./voice.js?v=10";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
 import { createFeedView } from "./feed.js?v=2";
-import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
+import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.133";
+const PAGE_VERSION = "0.0.134";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -71,10 +71,20 @@ let token = localStorage.getItem(TOKEN_KEY);
 const enc = new TextEncoder();
 // Sharing: an invite link (#invite=CODE) and the way back from Google (#gmail=connected).
 // Read once, then taken out of the address so the code doesn't stay in history.
-const INVITE = inviteFromHash(location.hash);
+// Kept for this tab until it's used, since the page can reload before the invite is (Discreto
+// was stopped and starts, or a new version loads), and the address no longer has it then.
+const INVITE_KEY = "discreto.invite";
+const INVITE = (() => {
+  const fromLink = inviteFromHash(location.hash);
+  try {
+    if (fromLink) sessionStorage.setItem(INVITE_KEY, fromLink);
+    return fromLink || sessionStorage.getItem(INVITE_KEY) || "";
+  } catch { return fromLink; }
+})();
+const inviteDone = () => { try { sessionStorage.removeItem(INVITE_KEY); } catch { /* private mode */ } };
 const GMAIL_BACK = /(?:^#|&)gmail=connected(?:&|$)/.test(location.hash);
 const MAIL_BACK = /(?:^#|&)mail=connected(?:&|$)/.test(location.hash);   // back from Microsoft sign-in
-if (INVITE || GMAIL_BACK || MAIL_BACK) history.replaceState(null, "", location.pathname + location.search);
+if (inviteFromHash(location.hash) || GMAIL_BACK || MAIL_BACK) history.replaceState(null, "", location.pathname + location.search);
 // Someone invited signs in with a passkey of their own: its token and data key, in memory.
 let memberKeys = null;
 let me = null; // /api/me: who is signed in, and whether their Gmail is connected
@@ -187,7 +197,14 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     // new sign-in instead of each opening (and throwing away) another.
     if (detail === "session expired") {
       if (session === used) session = null;
-      res = await signedFetch(await ensureSession(), path, method, bytes, signal);
+      const fresh = await ensureSession();
+      // An invited person's data opens with their own key, per session: open it again first,
+      // or every call after a restart is turned away as locked.
+      if (memberKeys && path !== "/api/me/unlock") {
+        await signedFetch(fresh, "/api/me/unlock", "POST", enc.encode(JSON.stringify({ key: memberKeys.dataKey })), signal)
+          .catch(() => {});
+      }
+      res = await signedFetch(fresh, path, method, bytes, signal);
       detail = await detailOf(res);
     }
   } catch (err) {
@@ -204,6 +221,13 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
   if (res.status === 401) {
     // The broker turns away a signature whose time is off; that's the clock, not the token.
     if (detail === "clock skew" || (detail === "bad session signature" && clockOff(session || lastSkewSession))) throw new Error(CLOCK_OFF);
+    // Run out again straight after a new sign-in: Discreto restarted in between. That's a
+    // cut-off call to follow, not a token to forget (signing out drops the saved keys too).
+    if (detail === "session expired") {
+      session = null;
+      if (!quiet) watchRestart();
+      throw cutOff();
+    }
     signOut();
     throw new Error("Your token was not accepted.");
   }
@@ -443,7 +467,9 @@ function signOut() {
   $("topbar").hidden = false;
   placeRail();
   $("idle-note").hidden = false;
-  if (verifiedOk) $("login").hidden = false;
+  // On an invited person's device the way back in is their passkey, not the owner's token box.
+  if (verifiedOk && isMemberDevice()) showMemberLogin(false);
+  else if (verifiedOk) $("login").hidden = false;
   syncApp();
 }
 
@@ -1190,11 +1216,18 @@ function showMemberStopped() {
 // An encrypted call before any sign-in, for the invite and an unlock after a restart.
 async function enclavePost(path, body) {
   requireVerified();
-  const res = await client.fetch(`${ENCLAVE_URL}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: enc.encode(JSON.stringify(body)),
-  });
+  let res;
+  try {
+    res = await client.fetch(`${ENCLAVE_URL}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: enc.encode(JSON.stringify(body)),
+    });
+  } catch {
+    // No answer at all (offline, or Discreto restarting): say so, rather than leaving the
+    // caller's "Joining..." or "Unlocking..." up for good.
+    return { ok: false, status: 0, detail: "Discreto didn't answer. Check your connection and try again" };
+  }
   let detail = "";
   if (!res.ok) { try { detail = (await res.json()).detail || ""; } catch {} }
   return { ok: res.ok, status: res.status, detail };
@@ -1234,9 +1267,27 @@ $("invite-form").addEventListener("submit", async (e) => {
     go.disabled = false;
     return;
   }
+  // Noted on this device first: if the answer is lost, the next try uses this passkey again
+  // instead of making a second one the invite doesn't know.
+  markMember(keys);
   const r = await enclavePost("/api/invites/accept", { code: INVITE, token: keys.token, key: keys.dataKey });
   // Joined already with this passkey: just sign in.
   const joined = !r.ok && /already belongs/.test(r.detail);
+  if (!r.ok && !joined && r.status === 404 && reuse) {
+    // A used invite opened again on the device that joined with it: sign in instead.
+    inviteDone();
+    $("invite").hidden = true;
+    go.disabled = false;
+    showMemberLogin(false);
+    memberFlow(false, keys);
+    return;
+  }
+  if (r.status === 404) {
+    inviteDone();
+    // A passkey made just now for an invite that turned out to be gone joins nothing: this
+    // device isn't a member's, so it doesn't open on the member sign-in next time.
+    if (!reuse) forgetMember();
+  }
   if (!r.ok && !joined) {
     msg.textContent = r.status === 404
       ? "This invite has expired, was already used, or was cancelled. Ask for a new link."
@@ -1244,7 +1295,7 @@ $("invite-form").addEventListener("submit", async (e) => {
     go.disabled = false;
     return;
   }
-  markMember(keys);
+  inviteDone();
   memberKeys = keys;
   token = keys.token;
   $("invite").hidden = true;
@@ -2332,7 +2383,14 @@ async function paintWatermark() {
         const r = await res.json();
         if (typeof r.published_at === "string" && !Number.isNaN(Date.parse(r.published_at))) {
           deployedAt = r.published_at;
-          try { localStorage.setItem(cacheKey, deployedAt); } catch {}
+          try {
+            // One per release would pile up: keep only this release's.
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith("discreto.deployed.") && k !== cacheKey) localStorage.removeItem(k);
+            }
+            localStorage.setItem(cacheKey, deployedAt);
+          } catch {}
         }
       }
     } catch {}
@@ -3160,7 +3218,7 @@ const STEP_TOOLS = {
   "mail.search": ["Searched your mail", "Search your mail", "Searching your mail"],
   "mail.read": ["Read an email", "Read an email", "Reading an email"],
   "mail.stats": ["Counted your mail", "Count your mail", "Counting your mail"],
-  "mail.scan": ["Scanned your mailbox", "Scan your mailbox", "Scanning your mailbox"],
+  "mail.scan": ["Read all your mail", "Read all your mail", "Reading all your mail"],
   "gmail.count": ["Counted messages in Gmail", "Count messages in Gmail", "Counting messages in Gmail"],
   "gmail.archive": ["Archived in Gmail", "Archive in Gmail", "Archiving in Gmail"],
   "gmail.label": ["Labeled in Gmail", "Label in Gmail", "Labeling in Gmail"],
@@ -3207,6 +3265,9 @@ function nowLine(now, status = "") {
     const what = now.n > 1 ? `your ${now.n} files` : "your file";
     return now.text ? `Reading ${what} again, as text only` : `Reading ${what}`;
   }
+  // A whole-mailbox read has its own count ("Reading all your mail: 42,000 of 180,000"): that
+  // line says it all, so it's the one shown.
+  if (now?.kind === "tool" && now.tool === "mail.scan" && status) return status;
   if (now?.kind === "tool") {
     const doing = stepNames(now.tool)?.[2] || `Using ${now.tool}`;
     return now.n > 1 ? `${doing} ×${now.n}` : doing;
@@ -3296,8 +3357,8 @@ function stepsBlock(trace, { live = false, ms = 0, count = 0, load = null } = {}
   let doing = "";
   const status = (text, now = null) => {
     statusRow.textContent = text || "";
-    statusRow.hidden = !text || !node.classList.contains("live");
     doing = nowLine(now, text);
+    statusRow.hidden = !text || !node.classList.contains("live") || doing === text;
     paintLive();
   };
   const finish = (list, took) => {
@@ -3314,7 +3375,8 @@ function stepsBlock(trace, { live = false, ms = 0, count = 0, load = null } = {}
   const paintLive = () => {
     if (!node.classList.contains("live")) return;
     const s = Math.round((Date.now() - t0) / 1000);
-    label.textContent = s < 4 ? `${doing || "Thinking"}...` : `Working, ${s}s${doing ? ` · ${doing}` : ""}`;
+    const took = s < 90 ? `${s}s` : `${Math.round(s / 60)} min`;
+    label.textContent = s < 4 ? `${doing || "Thinking"}...` : `Working, ${took}${doing ? ` · ${doing}` : ""}`;
   };
   if (live) {
     node.classList.add("open", "live");
@@ -4211,13 +4273,20 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("pers
 // Picking an option runs the steps Discreto froze for it, which is your
 // approval, and sets the other options' steps aside.
 let decSeq = 0; // several loads can overlap: only the latest reply paints, so a pick never reappears
-async function loadDecisions() {
+let decSig = "", choosing = 0;
+async function loadDecisions(force = false) {
   const seq = ++decSeq;
   let items = [];
   try { items = await api("/api/plan"); } catch { return; }
   if (seq !== decSeq) return;
   let open = items.filter((i) => i.owner === "you" && i.status !== "done" && i.options?.length);
   const box = $("decisions");
+  // Nothing changed (the usual case after a chat turn), or a pick is running in a card here:
+  // keep the cards as they are, so a half-made second tap or a pick's result isn't wiped.
+  const sig = JSON.stringify([currentAbout, items.map((i) => [i.id, i.status, i.chosen?.label, i.text, i.note,
+    (i.options || []).map((o) => o.label), i.steps?.waiting?.length || 0])]);
+  if (!force && (choosing || (sig === decSig && box.childElementCount))) return;
+  decSig = sig;
   box.replaceChildren();
   // A conversation about one decision shows just that one, so its buttons sit next to the answer.
   if (currentAbout) {
@@ -4269,7 +4338,7 @@ function decisionCard(it, { asking = false } = {}) {
     const row = el("div", null, "dec-opt");
     // An option with steps changes Gmail, so it takes a second tap.
     const b = o.steps?.length
-      ? armTwoTaps(button(o.label, () => {}, "dec-btn"), "Tap again to confirm", () => choose(it, n, card))
+      ? armTwoTaps(button(o.label, () => {}, "dec-btn"), `Tap again: ${o.label}`, () => choose(it, n, card))
       : button(o.label, () => choose(it, n, card), "dec-btn");
     if (o.unavailable) { b.disabled = true; b.dataset.unavailable = "1"; b.title = "This option's steps are gone. Ask Discreto to propose it again."; }
     row.append(b);
@@ -4288,6 +4357,10 @@ function decisionCard(it, { asking = false } = {}) {
 }
 
 async function choose(it, n, card) {
+  choosing++;
+  try { return await chooseNow(it, n, card); } finally { choosing--; }
+}
+async function chooseNow(it, n, card) {
   card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
   const status = el("div", `Running: ${it.options[n].label}...`, "dec-status");
   card.append(status);
@@ -4305,7 +4378,7 @@ async function choose(it, n, card) {
   } catch (err) {
     // The decision changed after it was shown: show it as it is now, and run nothing.
     if (err.status === 409) {
-      await loadDecisions();
+      await loadDecisions(true);
       const box = $("decisions");
       box.hidden = false;
       box.prepend(el("div", "This changed since you saw it. Look again before you pick.", "dec-status bad"));
@@ -4316,7 +4389,7 @@ async function choose(it, n, card) {
     card.querySelectorAll("button").forEach((b) => { b.disabled = b.dataset.unavailable === "1"; });
     return;
   }
-  loadDecisions();
+  loadDecisions(true);
 }
 
 function autoGrow() {
@@ -4988,6 +5061,8 @@ function keptCardRows(list) {
 
 async function loadCards() {
   const list = $("cards");
+  // First open: a line while the cards come, not a blank tab.
+  if (!list.children.length) list.append(el("li", "Loading...", "meta"));
   const cards = await api("/api/cards");
   const keep = keptCardRows(list);
   const rows = cards.filter((c) => c.status === "open").map((c) => keep.get(c.id) || cardItem(c));
@@ -5011,7 +5086,7 @@ function cardItem(c) {
   const from = c.sender_name || c.sender;
   // With more than one mailbox, the card says which one the email is in.
   const inBox = c.account ? ` · in ${c.account}` : "";
-  li.append(top, el("div", c.body), el("div", `${from ? `From ${from}` : "From new mail"}${inBox} · ${since(c.created)}`, "meta"));
+  li.append(top, el("div", c.body), el("div", `${from ? `From ${from}` : "New mail"}${inBox} · ${since(c.created)}`, "meta"));
   const actions = el("div", null, "actions");
   const more = el("div", null, "actions card-more");
   more.hidden = true;
@@ -5097,7 +5172,7 @@ function cardItem(c) {
     const like = button(`${verb} all like it`, () => {
       settle();
       const offer = el("div", null, "actions");
-      offer.append(button("Show filter", () => similar(action, "sender"), "primary"));
+      offer.append(button("Yes, show the filter", () => similar(action, "sender"), "primary"));
       if (out.domain) offer.append(button(`Everyone at ${out.domain}`, () => similar(action, "domain")));
       show(el("p", `${done} ${verb} all mail from ${out.sender} too?`, "meta"), offer);
     });
@@ -5123,7 +5198,7 @@ function cardItem(c) {
         if (f.approval_id) await decide(f.approval_id, true);
         if (s.approval_id) await decide(s.approval_id, withSweep);
         const what = [f.approval_id && "Filter made", withSweep && s.approval_id && `${plural(s.count, "older email")} moved`].filter(Boolean).join(", ");
-        show(el("p", `${what}. Undo any of it in History.`));
+        show(el("p", `${what}. Undo any of it in Log.`));
       } catch (err) { show(el("p", `Couldn't finish: ${err.message}. See Approvals.`, "error")); }
       refreshBadges();
     };
@@ -5163,7 +5238,9 @@ function cardItem(c) {
     const row = el("div", null, "actions");
     const pick = el("input");
     pick.type = "date";
-    pick.min = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    // Tomorrow on this device's calendar (toISOString's date is UTC, a day ahead by evening in the US).
+    const tmr = new Date(Date.now() + 86400000);
+    pick.min = `${tmr.getFullYear()}-${String(tmr.getMonth() + 1).padStart(2, "0")}-${String(tmr.getDate()).padStart(2, "0")}`;
     pick.setAttribute("aria-label", "Snooze until");
     const at = (t) => setStatus({ status: "snoozed", until: t }, (out) => `Snoozed until ${new Date(out.until * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`);
     pick.addEventListener("change", () => { if (pick.value) at(snoozeTime("date", pick.value)); });
@@ -5191,7 +5268,7 @@ function cardItem(c) {
   if (c.unsubscribe) more.append(button("Unsubscribe", unsubscribe));
   const nope = button("Not useful", () => setStatus({ status: "not_useful" }, (out) => out.muted
     ? `Noted. No more cards like this from ${out.muted}.` : "Noted. Discreto learns to skip mail like this."));
-  nope.title = "Discreto stops making cards like this one. Delete the note in Memory to undo it later.";
+  nope.title = "Discreto stops making cards like this one. Forget it in Memory to get these cards back.";
   more.append(nope);
   if (c.can_act) more.append(button("Clear card", () => setStatus({ status: "done" }, "Cleared. The email stays where it is.")));
   return li;
@@ -5203,7 +5280,7 @@ $("triage").addEventListener("click", async () => {
   b.textContent = "Checking...";
   try {
     const out = await api("/api/triage", { method: "POST" });
-    b.textContent = `Checked ${out.scanned}, ${out.created} new`;
+    b.textContent = `Checked ${plural(out.scanned, "email")}, ${plural(out.created, "new card")}`;
     await loadCards();
   } catch (err) {
     if (err.status === 409 && /paused/.test(err.message)) { paintPause(true); showError("cards", new Error("Agents are paused. Resume them with the pause button.")); }
@@ -5409,8 +5486,7 @@ function planState(it, waiting) {
   if (waiting.length) return null;
   if (it.options?.length) return chip("Decision", "c-strong");
   if (it.note && /\b(after|until|once|waits?|blocked)\b/i.test(it.note)) return chip("Blocked", "c-warn");
-  if (it.owner === "you") return chip("You do this");
-  return chip("No steps proposed yet");
+  return null;   // the list it's in already says whose it is
 }
 
 function planRow(it, pendingById) {
@@ -5512,6 +5588,8 @@ function editPlanRow(li, it) {
     try {
       await api(`/api/plan/${encodeURIComponent(it.id)}`, { method: "PATCH", body: { text: t.value, note: n.value } });
     } catch (err) { save.disabled = false; showToast(`Not saved: ${err.message}`); return; }
+    form.remove();   // saved: the redraw below no longer waits on this form
+    li.classList.remove("editing");
     reloadApprovals();
   });
   li.classList.add("editing");
@@ -5535,8 +5613,20 @@ function loadApprovalsWhenIdle() {
   if (approvalsRunning) { approvalsReloadDue = true; return Promise.resolve(); }
   return loadApprovals();
 }
+// A redraw would throw away an edit form that's open or a to-do half typed: wait for those.
+function approvalsBeingEdited() {
+  const tab = $("tab-approvals");
+  if (!tab || tab.hidden) return false;
+  return Boolean(tab.querySelector(".plan-edit") || [...tab.querySelectorAll(".plan-add input")].some((i) => i.value.trim()));
+}
+let approvalsEditWait = null;
 const reloadApprovals = () => {
   if (approvalsRunning) { approvalsReloadDue = true; return; }
+  if (approvalsBeingEdited()) {
+    clearTimeout(approvalsEditWait);
+    approvalsEditWait = setTimeout(reloadApprovals, 4000);
+    return;
+  }
   approvalsReloadDue = false;
   loadApprovals().catch((err) => showError("approvals", err));
 };
@@ -5659,6 +5749,7 @@ function addTodoForm() {
     try {
       await api("/api/plan", { method: "POST", body: { text: input.value } });
     } catch (err) { add.disabled = false; showToast(`Not added: ${err.message}`); return; }
+    input.value = "";   // added: the redraw below no longer waits on this text
     reloadApprovals();
   });
   return form;
@@ -5728,8 +5819,12 @@ function approvalCard(r) {
   const exact = el("details");
   exact.append(el("summary", "Exact wording"), el("div", r.reason, "reason"));
   const tech = el("details");
-  tech.append(el("summary", "Technical details"),
-    el("pre", typeof r.args === "string" ? r.args : JSON.stringify(r.args, null, 2)));
+  // Filled the first time it's opened: a big step's arguments are long, and rarely read.
+  const raw = el("pre");
+  tech.append(el("summary", "Technical details"), raw);
+  tech.addEventListener("toggle", () => {
+    if (tech.open && !raw.textContent) raw.textContent = typeof r.args === "string" ? r.args : JSON.stringify(r.args, null, 2);
+  });
   li.append(exact, tech, el("div", `Proposed ${when(r.created)}`, "meta"));
   const actions = el("div", null, "actions");
   const status = el("div", null, "step-status");
@@ -5761,7 +5856,7 @@ function approvalCard(r) {
       const res = out && out.result;
       if (!approve) status.textContent = "Denied. Nothing changed.";
       else if (res && res.error) { ok = false; final = true; status.textContent = `Failed: ${res.error}`; }
-      else status.textContent = `Done. ${resultWords(r.tool, res)}${out.undo ? " You can undo it from the Log tab." : ""}`;
+      else status.textContent = `Done. ${resultWords(r.tool, res)}${out.undo ? " You can undo it in Log." : ""}`;
     } catch (err) {
       if (err.status === 404) status.textContent = "Already decided, elsewhere or earlier.";
       else if (err.status === 409 && /already|decision/i.test(err.message)) {
@@ -5820,13 +5915,18 @@ async function loadMemory() {
   const q = $("memory-q").value.trim();
   const list = $("memory");
   const seq = ++memSeq;
+  if (!list.children.length) list.append(el("li", "Loading...", "meta"));
   const facts = await api(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`);
   if (seq !== memSeq) return;
   clearError("memory");
   list.replaceChildren();
   if (!facts.length) list.append(el("li", q ? "Nothing matches." : "Nothing saved yet. Tell Discreto a preference in Chat, or add one above.", "meta"));
+  // The server sends at most 200: say so, so older notes don't seem lost.
+  if (facts.length >= 200) list.append(el("li", q ? "Showing the first 200 matches. Search for more words to narrow it." : "Showing your newest 200. Search to find older ones.", "meta"));
   const from = { you: "Added by you", card: "From card feedback", agent: "Learned in chat" };
-  const source = (s) => from[s] || (/^import:/.test(s || "") ? `Imported from ${MEMIMP_GUIDES[s.slice(7)]?.name || "another assistant"}` : s) || "Learned in chat";
+  // Never the raw source id (a muted sender's reads "card-mute:alice@x.com|newsletter").
+  const source = (s) => from[s] || (/^import:/.test(s || "") ? `Imported from ${MEMIMP_GUIDES[s.slice(7)]?.name || "another assistant"}`
+    : /^card-mute:/.test(s || "") ? "From card feedback" : "Learned in chat");
   for (const f of facts) {
     const li = el("li");
     li.append(el("div", f.statement), el("div", `${source(f.source)} · ${since(f.created)}`, "meta"));
