@@ -40,7 +40,7 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:a1d2222522dfa81927ce96c892f38ba5ebaea2e3b5b5a993f423b2ab3eadb315"
+    image: "ghcr.io/pistol/discreto@sha256:f9ce670f46a0f7e19dd2f4b1da81d2843f0f528867dc1e7a154d74b79c0ea496"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3", "--no-access-log"]
     networks: [internal, mail]
     env:
@@ -61,11 +61,11 @@ containers:
       - TINFOIL_CONTAINER_ID: "4b4989ce-7a75-4977-9436-010a64c701de"
       # The owners: SHA-256 of each owner's access token (broker/owners.py). Here, not in
       # Tinfoil's secret store, so it is part of what the web page checks.
+      - OWNER_TOKEN_SHA256: '{"3b562bcaccadf59077d3f2d722bc905d1c86f50af2ecaf8d5146e87b73453cb0":"valentin"}'
     secrets:
       - BROKER_TOKEN
       - AGENT_TOKEN
       # Only until owner_token_sha256 is set in discreto-site.json.
-      - USER_TOKENS
       - TINFOIL_STOP_KEY
       # Lets the update workflow freeze Discreto before a restart; the same value is a
       # secret of the code repo.
@@ -77,7 +77,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:a1d2222522dfa81927ce96c892f38ba5ebaea2e3b5b5a993f423b2ab3eadb315"
+    image: "ghcr.io/pistol/discreto@sha256:f9ce670f46a0f7e19dd2f4b1da81d2843f0f528867dc1e7a154d74b79c0ea496"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     networks: [internal, inference]
     env:
