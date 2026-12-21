@@ -155,7 +155,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   let playing = new Set(), playAt = 0;
   const gate = new SpeechGate();
   const interruptGate = new SpeechGate({ startMs: 250 });
-  let pressAt = 0, stopTimer = null, relistenTimer = null;
+  let pressAt = 0, stopTimer = null, relistenTimer = null, listenTimer = null;
   // Napping: the mic is closed (and with it the phone's mic indicator) after a quiet spell in
   // "ready"; the next press opens it again.
   let napping = false, napTimer = null, waking = null, synthPoll = null;
@@ -206,6 +206,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     if (navigator.audioSession) { try { navigator.audioSession.type = "play-and-record"; } catch { /* older */ } }
     const AC = window.AudioContext || window.webkitAudioContext;
     const mine = ctx = new AC();
+    // iPhone voices: Safari speaks only after a first utterance from a tap. A silent, empty one
+    // does it, and it has to happen now, before any wait (the microphone prompt) ends the tap.
+    if (deviceVoice() && globalThis.speechSynthesis) {
+      try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch { /* none */ }
+    }
     // Closed while the microphone prompt was up (a second tap on the mic): stop quietly.
     const gone = () => { const e = new Error("Voice closed."); e.closed = true; return e; };
     if (mine.state === "suspended") await mine.resume().catch(() => {});
@@ -227,7 +232,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     proc = ctx.createScriptProcessor(FRAME, 1, 1);
     sink = ctx.createGain();
     sink.gain.value = 0;
-    proc.onaudioprocess = (e) => onFrame(e.inputBuffer.getChannelData(0));
+    proc.onaudioprocess = (e) => { if (ctx === mine) onFrame(e.inputBuffer.getChannelData(0)); };
     src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
     try {
       micTap = ctx.createAnalyser(); micTap.fftSize = 1024; micTap.smoothingTimeConstant = 0;
@@ -242,14 +247,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       if (ctx === mine && mine.state !== "running" && !napping && (state === "speaking" || state === "sending")) {
         interrupt();
         set("ready");
+      } else if (ctx === mine && mine.state !== "running" && !napping && state === "listening") {
+        rec = null;   // no frames arrive now, so its own limits would never end it
+        set("ready");
       }
     };
     chime("start");
-    // iPhone voices: Safari speaks only after a first utterance from a tap, and opening the
-    // panel is one. A silent, empty one does it.
-    if (deviceVoice() && globalThis.speechSynthesis) {
-      try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch { /* none */ }
-    }
     set("ready");
   }
 
@@ -276,6 +279,8 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
 
   function close() {
     const was = ctx;
+    if (proc) proc.onaudioprocess = null;
+    clearTimeout(listenTimer);
     const ending = was && state !== "off" ? chime("end", was) : 0;
     cancelTurn();
     rec = null;
@@ -298,6 +303,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   }
 
   function onFrame(data) {
+    if (!ctx) return;
     const frame = Float32Array.from(data);
     const ms = (frame.length / ctx.sampleRate) * 1000;
     const level = rms(frame);
@@ -327,8 +333,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     clearTimeout(relistenTimer);
     gate.reset();
     if (spoke) gate.talking = true;
-    rec = { frames: withPreroll ? [...preroll] : [], started: performance.now(), handsFree, spoke, auto };
+    const r = rec = { frames: withPreroll ? [...preroll] : [], started: performance.now(), handsFree, spoke, auto };
     set("listening");
+    // The limits above run on mic frames. If the frames stop (the audio taken away), this
+    // still ends the listening, so the mic isn't left on under a "Listening" panel.
+    clearTimeout(listenTimer);
+    listenTimer = setTimeout(() => { if (rec === r) { rec = null; set("ready"); } }, (MAX_SECONDS + 5) * 1000);
   }
 
   // timedOut: the recording hit its longest length rather than being sent.
@@ -357,14 +367,14 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   // The button: press interrupts whatever is going on and listens. A long press is hold to
   // talk; a quick tap listens until you pause.
   function press() {
-    if (!ctx) return;
+    if (!ctx || state === "off") return;   // still opening (the microphone prompt is up)
     if (napping) {
       // The mic was closed: open it and listen until a pause, as after a tap.
       wake().then(() => { if (ctx && !rec && !turn) startRecording({ handsFree: true }); })
         .catch((err) => { if (!err?.closed) onError(err?.message || "Couldn't open the microphone."); });
       return;
     }
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (ctx.state !== "running") ctx.resume().catch(() => {});   // "interrupted" on iPhone too
     pressAt = performance.now();
     if (rec) { finishRecording(); pressAt = 0; return; }   // a second tap sends
     interrupt();
@@ -629,7 +639,8 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   }
 
   return {
-    open, close, press, release, interrupt: () => { interrupt(); set(ctx ? "ready" : "off"); },
+    // Stop: ends a reply, or a listening that isn't wanted (nothing is sent then).
+    open, close, press, release, interrupt: () => { interrupt(); rec = null; clearTimeout(relistenTimer); set(ctx ? "ready" : "off"); },
     get state() { return state; },
     // For the speech bubble: the mic and reply analysers, and whether a device voice speaks.
     get taps() { return ctx && micTap ? { mic: micTap, out: outTap, rate: ctx.sampleRate } : null; },
@@ -643,11 +654,15 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     // Words from a tap on a live card, sent as your next turn: it cuts in like pressing does.
     say(words) {
       const w = String(words || "").trim().slice(0, 1000);
-      if (!ctx || !w) return;
+      if (!ctx || !w) return false;   // false: nothing was sent, so the card can be tapped again
       interrupt();
       rec = null;
-      if (napping) wake().then(() => { if (ctx && !turn) runTurn(null, performance.now(), w); }).catch(() => {});
-      else runTurn(null, performance.now(), w);
+      if (napping) {
+        return wake().then(() => { if (!ctx || turn) return false; runTurn(null, performance.now(), w); return true; })
+          .catch(() => false);
+      }
+      runTurn(null, performance.now(), w);
+      return true;
     },
     get log() { return log; },
     clearHistory() { history = []; log = []; },

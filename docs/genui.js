@@ -287,7 +287,15 @@ function part(doc, model, p, ctx) {
         const b = make(doc, "button", `gu-choice${picked === c ? " on" : ""}`, c);
         b.type = "button";
         b.disabled = picked !== undefined;
-        b.addEventListener("click", () => { ctx.picked.set(p.id, c); ctx.redraw(); ctx.onAction(c, p); });
+        b.addEventListener("click", () => {
+          ctx.picked.set(p.id, c);
+          ctx.redraw();
+          // Nothing sent (voice closed, the mic wouldn't open): the choices come back.
+          const undo = () => { if (ctx.picked.get(p.id) === c) { ctx.picked.delete(p.id); ctx.redraw(); } };
+          let sent;
+          try { sent = ctx.onAction(c, p); } catch { undo(); return; }
+          Promise.resolve(sent).then((ok) => { if (ok === false) undo(); }, undo);
+        });
         d.append(b);
       }
       return d;

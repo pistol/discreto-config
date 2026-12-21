@@ -427,10 +427,17 @@ export function createFeedView(ctx) {
 
   function seedButton() {
     const b = btn("Draft from my memory", () => busy(b, async () => {
-      // Typed but unsaved text isn't replaced without a word.
+      // Typed but unsaved text isn't replaced without a word: the first tap asks, a second
+      // within a few seconds replaces it (no native confirm: the iPhone app's web view has none).
       const saved = (state.feed && isStr(state.feed.prompt)) ? state.feed.prompt : "";
-      if (state.editing && state.draft.trim() && state.draft !== saved
-          && typeof confirm === "function" && !confirm("Replace what you've typed with a draft from your memory?")) return;
+      if (state.editing && state.draft.trim() && state.draft !== saved && !b.dataset.armed) {
+        b.dataset.armed = "1";
+        b.textContent = "Tap again to replace your text";
+        setTimeout(() => { delete b.dataset.armed; b.textContent = "Draft from my memory"; }, 4000);
+        return;
+      }
+      delete b.dataset.armed;
+      b.textContent = "Draft from my memory";
       try {
         const res = await api("/api/feed/seed", { method: "POST", body: {} });
         state.editing = true;
@@ -1106,9 +1113,9 @@ export function createFeedView(ctx) {
     const mine = ++gen;
     const [f, d] = await Promise.allSettled([api(`/api/feed${tzQuery()}`), api("/api/dashboards")]);
     if (mine !== gen) return;   // a newer load (or leaving the tab) took over
-    // A failed load shows nothing old: what's there may be from before a sign-out.
-    state.feed = f.status === "fulfilled" ? f.value : null;
-    state.dashes = d.status === "fulfilled" ? d.value : null;
+    // A failed request keeps what was there (a sign-out clears the view with reset()).
+    if (f.status === "fulfilled") state.feed = f.value;
+    if (d.status === "fulfilled") state.dashes = d.value;
     const failed = [f, d].find((r) => r.status === "rejected");
     state.error = failed ? `Couldn't load: ${errText(failed.reason)}` : "";
     render();

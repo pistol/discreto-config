@@ -18,15 +18,15 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=12";
-import { createCards } from "./genui.js?v=1";
+import { createVoice, timingLine, transcript } from "./voice.js?v=13";
+import { createCards } from "./genui.js?v=2";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
-import { createFeedView } from "./feed.js?v=3";
+import { createFeedView } from "./feed.js?v=4";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.137";
+const PAGE_VERSION = "0.0.138";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -4569,7 +4569,12 @@ async function voiceSend(body, signal, path = "/api/voice/turn") {
 // Be the chat: the words go into the open chat as a message, through its own model (with mail
 // and memory), and the reply is spoken. A reply still on its way there comes first.
 async function voiceAskChat(text) {
-  if (turnBusy) { showToast("A chat reply is still on its way. Talk again when it's done."); return null; }
+  if (turnBusy) {
+    // Said over a reply still on its way: kept, and sent into the chat after it.
+    queueMessage(text, []);
+    showToast("A chat reply is still on its way. I'll send what you said after it, in the chat.");
+    return null;
+  }
   return sendChat(text, [], { spoken: true });
 }
 
@@ -4595,7 +4600,7 @@ function voiceState(state) {
   $("voice-panel").dataset.state = state;
   paintAvatarMood();
   bubbleView?.wake();
-  $("voice-stop").hidden = !(state === "speaking" || state === "sending");
+  $("voice-stop").hidden = !(state === "speaking" || state === "sending" || state === "listening");
   $("voice-status").textContent = voiceWords(state);
   $("voice-talk").setAttribute("aria-label", state === "listening" ? "Send" : state === "speaking" ? "Interrupt and talk" : voiceWords("ready"));
 }
@@ -6033,6 +6038,7 @@ function memimpPick(a) {
   memimpReset();
 }
 function memimpReset() {
+  memimp.seq = (memimp.seq || 0) + 1;   // a preview still on its way is for the old text
   memimp.items = [];
   $("memimp-list").hidden = true;
   $("memimp-list").replaceChildren();
@@ -6067,7 +6073,12 @@ $("memimp-preview").addEventListener("click", async () => {
   $("memimp-preview").disabled = true;
   $("memimp-msg").textContent = "Reading it...";
   try {
+    const mine = memimp.seq;
     const res = await api("/api/memory/import/preview", { method: "POST", body: { assistant: memimp.assistant, text } });
+    if (mine !== memimp.seq) {
+      if ($("memimp-msg").textContent === "Reading it...") $("memimp-msg").textContent = "";
+      return;
+    }
     memimp.items = res.items.map((i) => ({ ...i, on: !i.flag || i.flag === "inferred" }));
     const list = $("memimp-list");
     list.replaceChildren();
@@ -6091,7 +6102,7 @@ $("memimp-preview").addEventListener("click", async () => {
     memimpCount();
     const held = memimp.items.filter((i) => i.flag && i.flag !== "inferred").length;
     $("memimp-msg").textContent = !memimp.items.length ? "Found nothing to import. Paste the whole answer, one item per line."
-      : `Found ${memimp.items.length}. Untick anything you don't want kept${held ? `; ${held} need a look` : ""}.${res.truncated ? " The text was too long, so only the start was read." : ""}`;
+      : `Found ${memimp.items.length}. Untick anything you don't want kept${held ? `; ${held} need a look` : ""}.${res.truncated || $("memimp-text").value.length > MEMIMP_MAX ? " The text was too long, so only the start was read." : ""}`;
   } catch (err) { $("memimp-msg").textContent = `Couldn't read it: ${err.message}`; }
   $("memimp-preview").disabled = false;
 });
@@ -6150,13 +6161,21 @@ function archPoll() {
   arch.polling = setTimeout(async () => {
     try {
       const s = await api("/api/archive", { quiet: true });
+      arch.pollFails = 0;
       if (s.job) $("archive-msg").textContent = archJobText(s.job);
       if (s.job && s.job.running) { archPoll(); return; }
       $("archive-progress").hidden = true;
       $("archive-go").disabled = false;
-      await loadArchive();
-    } catch { archPoll(); }
-  }, 2000);
+      await loadArchive().catch((err) => showError("archive", err));
+    } catch {
+      // A few misses in a row (a restart, say): stop asking every 2 s and say so.
+      arch.pollFails = (arch.pollFails || 0) + 1;
+      if (arch.pollFails < 5) { archPoll(); return; }
+      arch.pollFails = 0;
+      $("archive-msg").textContent = "Couldn't check on the import. Open Archive again to see where it stands.";
+      $("archive-go").disabled = false;
+    }
+  }, 2000 * Math.min(4, 1 + (arch.pollFails || 0)));
 }
 
 $("archive-go").addEventListener("click", async () => {
@@ -6230,6 +6249,12 @@ async function loadArchive({ more = false } = {}) {
     const s = await api("/api/archive");
     if (seq !== arch.seq) return;
     archSources(s.sources, s.storage);
+    if (s.storage === "locked" && me && me.role !== "member") {   // nothing to list until unlock
+      clearError("archive");
+      list.replaceChildren();
+      $("archive-more").hidden = true;
+      return;
+    }
     if (s.job && (s.job.running || !$("archive-msg").textContent)) $("archive-msg").textContent = archJobText(s.job);
     if (s.job && s.job.running) archPoll();
   }
@@ -6299,9 +6324,11 @@ function archPager(c, id, first, last) {
   if (last + 1 < total) box.append(pageButton("Show later messages", last + 1, false));
 }
 async function openArchiveChat(id, hitIdx) {
+  const mine = arch.openSeq = (arch.openSeq || 0) + 1;
   try {
     const q = Number.isInteger(hitIdx) ? `?around=${hitIdx}` : "";
     const c = await api(`/api/archive/chat/${encodeURIComponent(id)}${q}`);
+    if (mine !== arch.openSeq) return;   // a later tap opened something else
     $("archive-chat-title").textContent = c.title;
     $("archive-chat-meta").textContent = `${ARCH_NAMES[c.source] || c.source} · ${c.total ?? c.items.length} messages${c.created ? ` · started ${since(c.created)}` : ""}`;
     const box = $("archive-msgs");
@@ -6344,6 +6371,14 @@ async function openArchiveFile(id) {
       save.href = img.src;
       save.download = f.name;
       archShowDoc(f.name, `${ARCH_NAMES[f.source] || f.source} · image`, [img, el("p", null), save]);
+    } else if (f.data && /\.(md|markdown|txt|text|json|csv|html?|xml|ya?ml|log)$/i.test(f.name) && f.data.length < 4_000_000) {
+      // A text file is shown, as text, not downloaded.
+      let txt = "";
+      try { txt = new TextDecoder().decode(Uint8Array.from(atob(f.data), (ch) => ch.charCodeAt(0))); } catch { txt = ""; }
+      const save = el("a", "Save this file");
+      save.href = `data:application/octet-stream;base64,${f.data}`;
+      save.download = f.name;
+      archShowDoc(f.name, `${ARCH_NAMES[f.source] || f.source} · text file`, [el("div", txt, "am"), el("p", null), save]);
     } else if (f.data) {
       const a = el("a");
       a.href = `data:application/octet-stream;base64,${f.data}`;
@@ -6353,6 +6388,8 @@ async function openArchiveFile(id) {
       a.remove();
     } else if (f.text) {
       archShowDoc(f.name, `${ARCH_NAMES[f.source] || f.source} · text file`, [el("div", f.text, "am")]);
+    } else {
+      $("archive-msg").textContent = `${f.name} was listed in the export, but its contents weren't in it.`;
     }
   } catch (err) { showError("archive", err); }
 }
