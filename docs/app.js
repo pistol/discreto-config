@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.139";
+const PAGE_VERSION = "0.0.140";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -635,7 +635,8 @@ function markSeen(tab) {
   if (!lastSummary) return;
   const s = seen();
   if (tab === "memory") s.memory = lastSummary.last_fact;
-  if (tab === "log") { s.log = lastSummary.last_log; s.failures = lastSummary.failures; }
+  // The run log starts again at each start: the count seen belongs to that start.
+  if (tab === "log") { s.log = lastSummary.last_log; s.failures = lastSummary.failures; s.started = lastSummary.started; }
   localStorage.setItem(SEEN, JSON.stringify(s));
   paintBadges();
 }
@@ -655,7 +656,8 @@ function paintBadges() {
   setCount("count-chat", s.decisions || 0, `${s.decisions} decisions wait on you`);
   setCount("count-cards", s.cards, `${s.cards} open`);
   setCount("count-memory", s.last_fact > (was.memory || 0) ? 1 : 0, "Something new was saved");
-  const fails = Math.max(0, s.failures - (was.failures || 0));
+  const sameStart = !was.started || was.started === s.started;
+  const fails = Math.max(0, s.failures - (sameStart ? was.failures || 0 : 0));
   const logBadge = $("count-log");
   logBadge.classList.toggle("info", !fails);
   setCount("count-log", fails || (s.last_log > (was.log || 0) ? "new" : 0), fails ? `${fails} failed since you last looked` : "New activity");
@@ -1927,10 +1929,12 @@ $("people-form").addEventListener("submit", async (e) => {
     const got = await api("/api/invites", { method: "POST", body: { label } });
     $("people-name").value = "";
     justInvited = got.id;
-    await loadPeople();
+    // Copied first, while the tap still counts (iPhone), then the list: a list that fails to
+    // load doesn't make a made invite look unmade.
     await copyInvite(got.code, label || "them");
-  } catch (err) { showToast(`No invite made: ${err.message}`); }
-  finally { b.disabled = false; }
+  } catch (err) { showToast(`No invite made: ${err.message}`); b.disabled = false; return; }
+  b.disabled = false;
+  reloadPeople();
 });
 
 // The start key: once saved it shows as saved, and the box comes back only to replace it.
@@ -3523,16 +3527,16 @@ let turnBusy = false;
 let sendQueue = [];
 let holdQueue = false; // agents paused: wait for the next message they send, not one failure each
 
-function queueMessage(message, files) {
-  sendQueue.push({ message, files });
+function queueMessage(message, files, opts = {}) {
+  sendQueue.push({ message, files, ...(opts.spoken ? { spoken: true } : {}) });
   paintQueue();
 }
 
 function sendNext() {
   if (turnBusy || holdQueue || !sendQueue.length) return;
-  const { message, files } = sendQueue.shift();
+  const { message, files, spoken } = sendQueue.shift();
   paintQueue();
-  sendChat(message, files);
+  sendChat(message, files, spoken ? { spoken: true } : {});
 }
 
 function paintQueue() {
@@ -3641,7 +3645,10 @@ function followTurn(turn, steps) {
           steps.add(have);
           if (follow) scrollToEnd();
         }
-      } catch { break; } // an older Discreto without live steps: the block just keeps its timer
+      } catch (err) {
+        if (err?.cutOff) { wait = 2000; continue; }   // a blip (no signal for a moment): keep following, slower
+        break;   // an older Discreto without live steps: the block just keeps its timer
+      }
     }
   })();
   return () => { stop = true; steps.stop(); };
@@ -3726,6 +3733,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
     }
     chatAbout = null;
     pendingTurn = null;
+    holdQueue = false;   // a reply came back, so messages held behind a pause can go
     saveChat();
     showChatHead();
     const n = (out.pending_approvals || []).length;
@@ -3753,7 +3761,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
     if (err.status === 409 && /paused/.test(err.message)) {
       paintPause(true);
       holdQueue = true; // queued messages wait for the next one they send, after they resume
-      addMessage("assistant", "Agents are paused. Resume them with the pause button, then Retry.", { cls: "error", prompt: message });
+      addMessage("assistant", "Agents are paused. Resume them with the pause button, then Retry.", { cls: "error", prompt: message, promptFiles: files });
     } else if (err.status === 404 && chatId && /no such conversation/i.test(err.message)) {
       // Deleted on another device: the next message starts a new conversation.
       chatId = null;
@@ -3848,7 +3856,19 @@ let chatGen = 0;         // bumps on every switch, so a late reply never lands i
 function unsentToBox(queue) {
   const words = queue.map((q) => q.message).filter(Boolean).join("\n\n");
   const input = $("chat-input");
-  if (words && !input.value.trim()) { input.value = words; autoGrow(); }
+  // Added to what's in the box, not dropped when it holds something; files go back too.
+  if (words) { input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${words}` : words; autoGrow(); }
+  const files = queue.flatMap((q) => q.files || []);
+  if (files.length) {
+    // Within the usual limits; any that don't fit are named, not silently dropped.
+    let total = attachments.reduce((n, f) => n + (f.size || 0), 0), left = 0;
+    for (const f of files) {
+      if (attachments.length < ATTACH_MAX && total + (f.size || 0) <= ATTACH_TOTAL) { attachments.push(f); total += f.size || 0; }
+      else left++;
+    }
+    paintAttachments();
+    if (left) showToast(left === 1 ? "One queued file didn't fit with what's attached; attach it again." : `${left} queued files didn't fit with what's attached; attach them again.`);
+  }
   showToast(queue.length === 1 ? "Your queued message wasn't sent." : `${queue.length} queued messages weren't sent.`);
 }
 
@@ -4098,6 +4118,7 @@ async function openChat(id) {
     return false;
   }
   if (my !== openSeq) return false;
+  const prevChat = incognito ? null : chatId;
   setIncognito(false);
   personaId = typeof chat.persona === "string" ? chat.persona : "general";
   styleId = typeof chat.style === "string" ? chat.style : styleDefault;
@@ -4109,7 +4130,14 @@ async function openChat(id) {
   chatTitle = chat.title;
   if (!chat.running_turn) pendingTurn = null;
   saveChat();
+  // The same conversation opened again: its queue stays its queue, not "wasn't sent".
+  // Only while its reply is still running here (followed again below), so nothing queued goes
+  // out ahead of a send of ours that hasn't registered yet.
+  const keep = id === prevChat && chat.running_turn ? sendQueue : [];
+  const held = holdQueue;
+  if (keep.length) sendQueue = [];
   clearChat();
+  if (keep.length) { sendQueue = keep; holdQueue = held; paintQueue(); }
   let asked = "";
   for (const m of chat.messages || []) {
     const usage = m.usage ? summarizeUsage({ usage: m.usage, cost_usd: m.cost_usd }) : null;
@@ -4191,7 +4219,8 @@ function resumeTurn(id, turn, prompt = "") {
       // Still running after all this time: reopening it started a new follow of the same turn,
       // which owns the busy state and the queue from here.
       if (resumeSeq !== mySeq) return;
-      if (chatGen <= gen + 1) setThinking(false);
+      // Only this turn's own conversation: another one opened meanwhile has its own state.
+      if ((opened && chatGen === gen + 1 && chatId === target) || (!opened && chatGen === gen)) setThinking(false);
       if (!opened) {
         // Couldn't reload it (no signal again): keep the turn, so the next visit tries again.
         if (gen === chatGen) addMessage("assistant", "Couldn't load the reply yet. Reopen this conversation in a moment.", { cls: "error" });
@@ -4625,7 +4654,7 @@ async function voiceSend(body, signal, path = "/api/voice/turn") {
 async function voiceAskChat(text) {
   if (turnBusy) {
     // Said over a reply still on its way: kept, and sent into the chat after it.
-    queueMessage(text, []);
+    queueMessage(text, [], { spoken: true });
     showToast("A chat reply is still on its way. I'll send what you said after it, in the chat.");
     return null;
   }
@@ -5291,8 +5320,17 @@ function cardItem(c) {
     const go = (withSweep) => async () => {
       for (const b of row.querySelectorAll("button")) b.disabled = true;
       try {
-        if (f.approval_id) await decide(f.approval_id, true);
-        if (s.approval_id) await decide(s.approval_id, withSweep);
+        // A step that ran and failed answers with an error in its result: say so, and leave the
+        // older mail alone (it waits in Approvals) rather than move it with no filter made.
+        const failed = (out) => out?.result?.error;
+        if (f.approval_id) {
+          const out = await decide(f.approval_id, true);
+          if (failed(out)) { show(el("p", `The filter wasn't made: ${failed(out)}. The older mail wasn't moved; it waits in Approvals.`, "error")); refreshBadges(); return; }
+        }
+        if (s.approval_id) {
+          const out = await decide(s.approval_id, withSweep);
+          if (withSweep && failed(out)) { show(el("p", `${f.approval_id ? "Filter made, but the" : "The"} older mail wasn't moved: ${failed(out)}.`, "error")); refreshBadges(); return; }
+        }
         const what = [f.approval_id && "Filter made", withSweep && s.approval_id && `${plural(s.count, "older email")} moved`].filter(Boolean).join(", ");
         show(el("p", `${what}. Undo any of it in Log.`));
       } catch (err) { show(el("p", `Couldn't finish: ${err.message}. See Approvals.`, "error")); }
@@ -5966,13 +6004,19 @@ function approvalCard(r) {
       const res = out && out.result;
       if (!approve) status.textContent = "Denied. Nothing changed.";
       else if (res && res.error) { ok = false; final = true; status.textContent = `Failed: ${res.error}`; }
+      else if (res && Array.isArray(res.failed) && res.failed.length) {
+        // Some of it ran: that's not a plain Done, and Approve all stops here.
+        ok = false; final = true;
+        status.textContent = `Partly done. ${resultWords(r.tool, res)} ${res.failed.length} couldn't be changed: ${res.failed.map((x) => x.error || x).join("; ").slice(0, 300)}.${out.undo ? " You can undo what ran in Log." : ""}`;
+      }
       else status.textContent = `Done. ${resultWords(r.tool, res)}${out.undo ? " You can undo it in Log." : ""}`;
     } catch (err) {
       if (err.status === 404) status.textContent = "Already decided, elsewhere or earlier.";
-      else if (err.status === 409 && /already|decision/i.test(err.message)) {
-        // Already ran (a step runs once), still running, or a decision's step: the server says which.
+      else if (err.status === 409 && /already|decision|replaced/i.test(err.message)) {
+        // Already ran (a step runs once), still running, replaced, or a decision's step: the
+        // server says which. Still running or replaced isn't a success: Approve all stops there.
         status.textContent = err.message.replace(/ \(409\)$/, "");
-        ok = !/failed/i.test(err.message);
+        ok = !/failed|running|replaced/i.test(err.message);
         final = true;
       } else { ok = false; final = !err.cutOff; status.textContent = `Failed: ${err.message}`; }
     }
@@ -5985,7 +6029,7 @@ function approvalCard(r) {
     else { actions.remove(); delete li.approve; }
     if (!ok && final) delete li.approve;
     if (typeof li.approve !== "function") { approvalsLeft = Math.max(0, approvalsLeft - 1); syncApprovalCounts(); }
-    if (!ok && final && !/propose it again/.test(status.textContent)) status.textContent += " Ask Discreto to propose it again.";
+    if (!ok && final && !/propose it again|running|replaced|Partly done/.test(status.textContent)) status.textContent += " Ask Discreto to propose it again.";
     refreshBadges();
     return ok;
   };
@@ -6003,6 +6047,7 @@ function resultWords(tool, res) {
   if (res.left_inbox) bits.push(`${n(res.left_inbox)} left the inbox`);
   if (res.unstarred) bits.push(`${n(res.unstarred)} unstarred`);
   if (typeof res.deleted === "number") bits.push(`${n(res.deleted)} filters deleted`);
+  if (Array.isArray(res.already_gone) && res.already_gone.length) bits.push(`${n(res.already_gone.length)} already gone`);
   if (res.filter_id && tool === "gmail.filter") bits.push(res.already_there ? "the same filter was already there, so it was kept" : "filter created");
   if (res.replaced_filter) bits.push("old filter deleted");
   if (res.filters_made) bits.push(`${n(res.filters_made)} filters recreated`);
@@ -6711,6 +6756,8 @@ function historyRow(r) {
         note(ur.error ? "Undo failed" : "Undone", ur.error ? "bad" : "ok");
         if (!ur.error) detail.querySelector(".undo-would")?.remove();
         detail.prepend(el("div", ur.error ? `Undo failed: ${ur.error}` : `Undone. ${resultWords(r.tool, ur)}`, ur.error ? "bad" : "ok"));
+        // A failed undo stays open on the server, so it can be tried again from here.
+        if (ur.error) { armed = 0; b.textContent = "Try again"; side.append(b); }
       } catch (err) {
         // Cut off or refused before it ran: the button comes back so it can be tried again.
         armed = 0;
@@ -6728,7 +6775,9 @@ function historyRow(r) {
 }
 
 async function loadLog() {
-  const [entries, check] = await Promise.all([api("/api/log"), api("/api/log/verify")]);
+  // The check reads the whole file and may fail on its own: the entries still show.
+  const [entries, check] = await Promise.all([api("/api/log"),
+    api("/api/log/verify").catch(() => ({ ok: false, error: "couldn't check it just now" }))]);
   $("log-verify").textContent = check.ok
     ? `Run log intact: ${check.entries} entries since this run started, chain and signatures check out.`
     : `Run log check failed: ${check.error}`;
