@@ -135,11 +135,17 @@ export function historyAfter(history, heard, said) {
 // recording into words, askChat(text) runs them as a chat message and gives back the reply,
 // and speak(body, signal) streams that reply as speech, like send does for a voice turn.
 // onIdle() is told when a conversation stops listening because nothing was said.
+// cards() says whether replies may draw live cards (Settings > Labs); onUi(part) gets each
+// part as it streams in (web/genui.js draws it). say(words) runs a turn from words, not a
+// recording: what a tap on a card says.
 export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSay = () => {},
   onDone = () => {}, onError = () => {}, bargeIn = () => true, picks = () => null,
   onFirstSound = () => {}, conversation = () => false, useChat = () => false,
-  hear = null, askChat = null, speak = null, onIdle = () => {}, deviceVoice = () => null } = {}) {
+  hear = null, askChat = null, speak = null, onIdle = () => {}, deviceVoice = () => null,
+  cards = () => false, onUi = () => {} } = {}) {
   let ctx = null, stream = null, src = null, proc = null, sink = null;
+  // Two listening taps for the speech bubble: the mic, and the spoken reply on its way out.
+  let micTap = null, outBus = null, outTap = null;
   let state = "off", history = [], log = [];   // history: sent back as context; log: the whole talk
   let rec = null;                 // { frames, started, tap, spoke } while recording
   const preroll = [];             // recent mic frames
@@ -180,6 +186,13 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     sink.gain.value = 0;
     proc.onaudioprocess = (e) => onFrame(e.inputBuffer.getChannelData(0));
     src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
+    try {
+      micTap = ctx.createAnalyser(); micTap.fftSize = 1024; micTap.smoothingTimeConstant = 0;
+      outTap = ctx.createAnalyser(); outTap.fftSize = 1024; outTap.smoothingTimeConstant = 0;
+      outBus = ctx.createGain();
+      src.connect(micTap); micTap.connect(sink);
+      outBus.connect(outTap); outTap.connect(ctx.destination);
+    } catch { micTap = outBus = outTap = null; }   // no analysers: the reply plays straight out
     chime("start");
     // iPhone voices: Safari speaks only after a first utterance from a tap, and opening the
     // panel is one. A silent, empty one does it.
@@ -217,11 +230,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     rec = null;
     clearTimeout(stopTimer);
     clearTimeout(relistenTimer);
-    try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); } catch { /* already gone */ }
+    try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); micTap?.disconnect(); outBus?.disconnect(); outTap?.disconnect(); } catch { /* already gone */ }
     stream?.getTracks().forEach((t) => t.stop());
     // Let the closing sound finish before the audio stops.
     if (was) setTimeout(() => was.close().catch(() => {}), ending);
     ctx = stream = src = proc = sink = null;
+    micTap = outBus = outTap = null;
     preroll.length = 0;
     if (navigator.audioSession) { try { navigator.audioSession.type = "auto"; } catch { /* older */ } }
     set("off");
@@ -342,7 +356,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     buf.getChannelData(0).set(data);
     const node = ctx.createBufferSource();
     node.buffer = buf;
-    node.connect(ctx.destination);
+    node.connect(outBus || ctx.destination);
     playAt = Math.max(playAt, ctx.currentTime + 0.03);
     node.start(playAt);
     playAt += buf.duration;
@@ -369,7 +383,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     u.voice = v; u.lang = v.lang;
     u.rate = Math.min(2, Math.max(0.5, Number(dv.rate) || 1));
     const t = turn;
-    const node = { stop: () => synth.cancel(), onended: null };
+    const node = { stop: () => synth.cancel(), onended: null, synth: true };
     u.onstart = () => {
       if (t && t === turn && t.firstSound == null) {
         t.firstSound = Math.round(performance.now() - t.stoppedAt);
@@ -386,7 +400,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     if (turn?.ended && !playing.size) {
       const t = turn;
       turn = null;
-      history = historyAfter(history, t.heard, t.text);
+      history = historyAfter(history, t.heard, t.uiNote ? `${t.text} ${t.uiNote}` : t.text);
       if (!t.viaChat) addLog(t.heard, t.text);
       set("ready");
       if (t.text) onDone(t.text, { ...(t.timing || {}), first_sound_ms: t.firstSound }, t.models);
@@ -401,8 +415,9 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   }
 
   // Be the chat: the words go in as a chat message, and its reply is spoken.
-  async function chatTurn(t, audio, models) {
-    const h = await hear(models ? { audio, models } : { audio }, t.abort.signal);
+  async function chatTurn(t, audio, models, words = null) {
+    const h = words != null ? { heard: words, stt_ms: 0, models: null }
+      : await hear(models ? { audio, models } : { audio }, t.abort.signal);
     if (t.cancelled) return null;
     t.heard = (h?.heard || "").trim();
     t.models = h?.models ? { ...h.models, chat: "this chat's model" } : null;
@@ -413,10 +428,12 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     if (t.cancelled) return null;
     if (!reply) return { quiet: true };
     t.chatTiming = { stt_ms: h.stt_ms, chat_ms: Math.round(performance.now() - asked) };
-    return { res: await speak(models ? { text: reply, models } : { text: reply }, t.abort.signal) };
+    const body = models ? { text: reply, models } : { text: reply };
+    if (cards()) body.ui = true;
+    return { res: await speak(body, t.abort.signal) };
   }
 
-  async function runTurn(audio, stoppedAt = performance.now()) {
+  async function runTurn(audio, stoppedAt = performance.now(), words = null) {
     const t = { abort: new AbortController(), reader: null, said: [], heard: "", ended: false, text: "", timing: null,
       stoppedAt, firstSound: null, models: null };
     turn = t;
@@ -427,7 +444,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     try {
       const models = picks();
       if (chat) {
-        const out = await chatTurn(t, audio, models);
+        const out = await chatTurn(t, audio, models, words);
         if (!out) return;
         if (out.quiet) {
           turn = null; set("ready");
@@ -437,7 +454,10 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
         }
         res = out.res;
       } else {
-        res = await send(models ? { audio, history, models } : { audio, history }, t.abort.signal);
+        const body = words != null ? { text: words, history } : { audio, history };
+        if (models) body.models = models;
+        if (cards()) body.ui = true;
+        res = await send(body, t.abort.signal);
       }
     } catch (err) {
       if (t.cancelled) return;
@@ -456,9 +476,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       if ("heard" in ev) { t.heard = ev.heard; t.models = ev.models || null; onHeard(ev.heard, t.models); }
       else if ("say" in ev) { t.said.push(ev.say); onSay(ev.say); if (deviceVoice()) speakHere(ev.say); }
       else if ("pcm" in ev) play(ev.pcm, ev.rate || 24000);
+      else if ("ui" in ev) { if (cards()) onUi(ev.ui); }
       else if ("error" in ev) { t.error = ev.error; }
       else if (ev.done) {
         t.text = ev.text || t.said.join(" ");
+        t.uiNote = typeof ev.ui_note === "string" ? ev.ui_note.slice(0, 400) : "";
         t.timing = t.chatTiming ? { ...t.chatTiming, first_audio_ms: ev.timing?.first_audio_ms } : ev.timing || null;
       }
     };
@@ -490,9 +512,20 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   return {
     open, close, press, release, interrupt: () => { interrupt(); set(ctx ? "ready" : "off"); },
     get state() { return state; },
+    // For the speech bubble: the mic and reply analysers, and whether a device voice speaks.
+    get taps() { return ctx && micTap ? { mic: micTap, out: outTap, rate: ctx.sampleRate } : null; },
+    get deviceSpeaking() { for (const n of playing) if (n.synth) return true; return false; },
     get history() { return history; },
     // Start listening as if the reply had just ended (conversation mode switched on).
     listen() { if (ctx && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: true }); },
+    // Words from a tap on a live card, sent as your next turn: it cuts in like pressing does.
+    say(words) {
+      const w = String(words || "").trim().slice(0, 1000);
+      if (!ctx || !w) return;
+      interrupt();
+      rec = null;
+      runTurn(null, performance.now(), w);
+    },
     get log() { return log; },
     clearHistory() { history = []; log = []; },
   };

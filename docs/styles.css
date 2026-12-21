@@ -49,6 +49,9 @@ pre { white-space: pre-wrap; font-size: 12px; }
 .md pre code { border: 0; padding: 0; }
 .md .host { color: var(--muted); font-size: 0.85em; }
 .md a { color: inherit; }
+/* A long link, address or message ID wraps instead of widening the page on a phone. */
+.md, .msg .bubble { overflow-wrap: anywhere; }
+.md pre { overflow-x: auto; }
 .table-wrap { overflow-x: auto; margin: 6px 0; }
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
@@ -109,6 +112,9 @@ nav button { position: relative; }
 .banner { border: 1px solid #8a5200; color: #8a5200; border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; font-size: 14px; }
 @media (prefers-color-scheme: dark) { .banner { color: #f0a640; border-color: #f0a640; } }
 .banner.bad { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+/* "Can't reach Discreto" and the update line stay in view while you read the end of a chat. */
+#restart-banner, #update-banner { position: sticky; top: 8px; z-index: 30; background: var(--canvas); }
+.phone-tabs #restart-banner, .phone-tabs #update-banner { top: calc(env(safe-area-inset-top) + 56px); }
 .tab-error { color: var(--bad); font-size: 14px; }
 .intro { font-size: 14px; margin: 4px 0 10px; }
 button:disabled { opacity: .45; cursor: default; }
@@ -501,6 +507,9 @@ details.more summary { cursor: pointer; font-size: 14px; color: var(--muted, inh
   /* The chat box sits at the bottom, just above the tabs, on the home screen too, with the
      greeting in the space above it and the suggestions right over the box. */
   .phone-tabs #tab-chat { min-height: calc(100dvh - env(safe-area-inset-top) - 56px - env(safe-area-inset-bottom) - 70px); }
+  /* The chat sets its own height between the bars; the shell adding a screen's height on top
+     made even an empty page scroll. */
+  .phone-tabs #app:not([hidden]) { min-height: 0; }
   .phone-tabs #tab-chat.is-empty .chat-empty { order: 1; flex: 1; justify-content: center; }
   .phone-tabs #tab-chat.is-empty .greeting { margin: 0 0 8vh; }
   .phone-tabs #tab-chat.is-empty .chat-head { order: 2; }
@@ -829,6 +838,14 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
   background: var(--surface); border-radius: 8px; padding: 8px 10px; max-height: 9.5em; overflow: auto; }
 .memimp-prompt button { align-self: flex-start; }
 .memimp textarea { width: 100%; box-sizing: border-box; font-size: 14px; }
+/* On touch screens: boxes you type in stay at 16px, so iOS doesn't zoom in on them, and small
+   buttons get a finger-sized area around the same small icon. */
+@media (pointer: coarse) {
+  .memimp textarea, select { font-size: 16px; }
+  .file-x { width: 40px; height: 40px; margin: -8px -8px -8px 0; }
+  .voice-chip { min-height: 40px; }
+  .voice-opt { min-height: 40px; }
+}
 .memimp-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .memimp-row .primary { margin-left: auto; min-height: 44px; }
 .memimp-file { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
@@ -866,3 +883,67 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 #archive-msgs .am.hit { outline: 2px solid var(--fg); }
 #archive-msgs .am img, .archive-list img { max-width: 100%; border-radius: 8px; }
 @media (max-width: 560px) { .rail-archive { display: none; } #archive-msgs .am.user { margin-left: 6%; } }
+
+/* Live cards in voice (web/genui.js): drawn from a fixed set of parts while Discreto talks. */
+.voice-cards { display: grid; gap: 8px; width: 100%; max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
+.voice-cards[hidden] { display: none; }
+.gu-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); animation: gu-in 160ms ease-out; }
+.gu-card > header { display: grid; gap: 2px; }
+.gu-title { font-size: 1rem; }
+.gu-meta { color: var(--fg2); font-size: 0.85rem; }
+.gu-text { margin: 0; }
+.gu-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.gu-row > * { flex: 1 1 90px; }
+.gu-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.gu-item > div { display: grid; gap: 2px; min-width: 0; }
+.gu-badge { font-size: 0.8rem; color: var(--fg2); white-space: nowrap; }
+.gu-kv { display: flex; justify-content: space-between; gap: 8px; }
+.gu-stat { display: grid; gap: 2px; padding: 8px; border-radius: 10px; background: var(--raised); }
+.gu-big { font-size: 1.35rem; line-height: 1.2; }
+.gu-progress { display: grid; gap: 4px; }
+.gu-progress progress { width: 100%; height: 8px; }
+.gu-chart { margin: 0; }
+.gu-chart svg { width: 100%; height: auto; display: block; }
+.gu-bar { fill: var(--accent); opacity: 0.85; }
+.gu-line { fill: none; stroke: var(--accent-fg); stroke-width: 2.5; stroke-linejoin: round; }
+.gu-axis { fill: var(--fg2); font-size: 10px; }
+.gu-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+.gu-steps li.done { color: var(--fg2); text-decoration: line-through; }
+.gu-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.gu-choice, .gu-button { min-height: 40px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--raised); color: inherit; font: inherit; cursor: pointer; }
+.gu-choice.on, .gu-button { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.gu-choice:disabled:not(.on) { opacity: 0.5; cursor: default; }
+.gu-field { display: grid; gap: 4px; }
+.gu-field input, .gu-field select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: inherit; }
+@keyframes gu-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .gu-card { animation: none; } }
+
+/* The avatar (avatar.js): centered at the top of the chat, between the phone's top buttons. */
+.avatar-dock { position: sticky; top: 8px; z-index: 5; display: block; flex: none; align-self: center; width: 52px; height: 52px; margin: 4px auto 2px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.avatar-dock[hidden] { display: none; }
+.avatar-dock canvas { display: block; width: 100%; height: 100%; }
+.avatar-dock:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.phone-tabs .avatar-dock { position: fixed; top: calc(env(safe-area-inset-top) + 6px); left: 50%; width: 46px; height: 46px; margin: 0 0 0 -23px; z-index: 21; }
+
+/* The speech bubble (voiceviz.js): off, the words sit in the panel as before. */
+.voice-bubble { display: contents; }
+.voice-panel.viz-on .voice-bubble { position: relative; display: grid; gap: 4px; width: 100%; min-height: 56px; margin: 18px 0 20px; padding: 12px 16px; box-sizing: border-box; isolation: isolate; }
+.voice-bubble-canvas { position: absolute; left: 0; top: -22px; z-index: -1; width: 100%; height: calc(100% + 44px); pointer-events: none; }
+.voice-bubble-canvas[hidden] { display: none; }
+
+/* Settings: the avatar's look. */
+.avatar-set { display: grid; gap: 10px; margin-top: 8px; }
+.avatar-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.avatar-toggle .meta { flex-basis: 100%; padding-left: 26px; font-size: 13px; }
+.avatar-head { display: flex; align-items: center; gap: 12px; }
+.avatar-preview { flex: none; width: 96px; height: 96px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); cursor: pointer; }
+.avatar-preview canvas { display: block; width: 100%; height: 100%; }
+.avatar-looks { display: grid; gap: 8px; }
+.avatar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.avatar-row-k { min-width: 3.6em; font-size: 14px; color: var(--fg2); }
+.avatar-chip { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--fg); font: inherit; font-size: 14px; }
+.avatar-chip.on { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+.avatar-swatch { width: 28px; height: 28px; padding: 0; border: 2px solid transparent; border-radius: 50%; }
+.avatar-swatch.on { border-color: var(--fg); }
+:is(.avatar-chip, .avatar-swatch):disabled { opacity: 0.45; }
+:is(.avatar-chip, .avatar-swatch).on:disabled { opacity: 0.8; }

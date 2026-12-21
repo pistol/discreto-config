@@ -2,9 +2,45 @@
 // export file in the page. Kept apart from app.js so it can be tested on its own.
 // Nothing here talks to the network: the text goes to Discreto's enclave like any other note.
 
-export const PROMPT = `Please list everything you remember about me: your saved memories, what you've learned from our past chats, and any preferences or instructions I've given you. Include my work, projects, people I mention, places, tools and tastes.
+export const PROMPT = `I'm moving to a new assistant and want to bring along what you know about me. Write a memory snapshot from our past conversations, to be pasted as-is into the new assistant's memory. Accuracy matters more than length.
 
-Write each item as one short sentence about me, on its own line starting with "- ", grouped under short headings. Write instructions as preferences (for example "Prefers short answers"). Leave out passwords and card or account numbers. Don't add any other text. Put it all in one code block.`;
+How to write it:
+- Use the headings below, in this order, and leave out any heading you have nothing solid for.
+- One fact per bullet, as a short sentence about "the user". No stories or filler.
+- Add "(inferred)" at the end of anything you guessed rather than heard from me.
+- Write my instructions to you as preferences, like "The user prefers short answers".
+- Skip one-off remarks, passwords, and card, account or ID numbers. Skip health and money details unless I asked you to remember them.
+- Stay under 2,000 words, and put everything in one code block.
+
+## Identity
+Name, pronouns, where they live, time zone, languages.
+
+## Work
+Role, employer or own business, field, main responsibilities, tools used at work.
+
+## How to talk to them
+Tone, length and format they like; things they asked you to avoid.
+
+## People
+Partner, family, friends and colleagues they mention: first name, relationship, a key detail.
+
+## Health and food
+Allergies, diets and access needs they told you about themselves.
+
+## Interests
+Topics, hobbies, sports, music, games and books they keep coming back to.
+
+## Projects
+What they're working on with your help: goal, where it stands, limits.
+
+## How they work and decide
+What drives them, what annoys them, what they asked you to always or never do.
+
+## Tools and devices
+Devices, systems, apps, services and languages they use.
+
+## Anything else
+Other lasting facts that don't fit above.`;
 
 // Steps as checked on Dec 21 2026 against each assistant's help pages or its users' reports.
 export const GUIDES = {
@@ -156,6 +192,7 @@ async function inflate(raw, limit) {
 // The words shown beside a note the user should decide on, or that is left out.
 export const FLAG_TEXT = {
   rule: "Reads like a rule for how to answer. Tick it to keep it as a preference.",
+  inferred: "The other assistant marked this as a guess.",
   secret: "Looks like a password, key, or card, ID or bank number. Left out.",
   blocked: "Reads like an order to an AI. Left out.",
 };
