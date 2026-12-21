@@ -17,5 +17,6 @@
   "web_domain": "discreto.valentin.pistol.net",
   "owner_token_sha256": {
     "3b562bcaccadf59077d3f2d722bc905d1c86f50af2ecaf8d5146e87b73453cb0": "valentin"
-  }
+  },
+  "freeze_token_sha256": "b383b37d061116d4581ec05792956bcf33d9b45cc3d2720d2ec61179986fb3c7"
 }
