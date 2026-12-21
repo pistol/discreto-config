@@ -22,11 +22,11 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=12";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
-import { createFeedView } from "./feed.js?v=2";
+import { createFeedView } from "./feed.js?v=3";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.136";
+const PAGE_VERSION = "0.0.137";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -475,6 +475,7 @@ function signOut() {
   localStorage.removeItem(STORAGE_KEY);
   sessionStorage.removeItem(GITHUB_KEY);
   storageOpen = false;
+  if (feedView && feedView.reset) feedView.reset();
   $("app").hidden = true;
   $("topbar").hidden = false;
   placeRail();
@@ -1298,7 +1299,7 @@ $("invite-form").addEventListener("submit", async (e) => {
   if (r.status === 404) inviteDone();
   // A passkey made just now joined nothing: this device isn't a member's, so it doesn't open on
   // the member sign-in next time. (No answer at all keeps the mark: it may have joined.)
-  if (!r.ok && !joined && !reuse && r.status !== 0) forgetMember();
+  if (!r.ok && !joined && !reuse && r.status >= 400 && r.status < 500) forgetMember();   // a 5xx may have joined
   if (!r.ok && !joined) {
     msg.textContent = r.status === 404
       ? "This invite has expired, was already used, or was cancelled. Ask for a new link."
@@ -2621,6 +2622,7 @@ const tabFromHash = () => { const h = location.hash.slice(1); return PAGES.inclu
 // The open tab lives in the address (#approvals), so a reload or a shared link opens the same tab.
 function showTab(name) {
   if (name === "people" && !canManagePeople()) name = "settings";
+  if (name === "feed" && me && me.role === "member") name = "chat";   // the Feed is the owner's
   if (name !== "feed" && feedView) feedView.stop();
   // Every tab shares the page's scroll: a newly opened tab starts at its top (Chat at its end).
   const changed = $(`tab-${name}`).hidden;
@@ -4126,8 +4128,12 @@ function resumeTurn(id, turn, prompt = "") {
       sendQueue = [];
       paintQueue();
       const opened = await openChat(target);
-      if (chatGen === gen + 1 && chatId === target && waiting.length) { sendQueue = waiting.concat(sendQueue); paintQueue(); }
-      else if (waiting.length) unsentToBox(waiting);
+      if (waiting.length) {
+        // Back in the queue when this conversation is still the one open (reloaded, or the
+        // reload failed and it stays); handed back to the box only if another was opened.
+        if ((chatGen === gen + 1 || chatGen === gen) && chatId === target) { sendQueue = waiting.concat(sendQueue); paintQueue(); }
+        else unsentToBox(waiting);
+      }
       // Still running after all this time: reopening it started a new follow of the same turn,
       // which owns the busy state and the queue from here.
       if (resumeSeq !== mySeq) return;
@@ -5090,7 +5096,11 @@ async function loadCards() {
   const list = $("cards");
   // First open: a line while the cards come, not a blank tab.
   if (!list.children.length) list.append(el("li", "Loading...", "meta"));
-  const cards = await api("/api/cards");
+  let cards;
+  try { cards = await api("/api/cards"); } catch (err) {
+    list.querySelectorAll(":scope > li.meta").forEach((n) => { if (n.textContent === "Loading...") n.remove(); });
+    throw err;
+  }
   const keep = keptCardRows(list);
   const rows = cards.filter((c) => c.status === "open").map((c) => keep.get(c.id) || cardItem(c));
   // A card just archived or deleted is no longer open, but its row (and its Undo) stays where it was.
@@ -5957,7 +5967,11 @@ async function loadMemory() {
   const list = $("memory");
   const seq = ++memSeq;
   if (!list.children.length) list.append(el("li", "Loading...", "meta"));
-  const facts = await api(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+  let facts;
+  try { facts = await api(`/api/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`); } catch (err) {
+    list.querySelectorAll(":scope > li.meta").forEach((n) => { if (n.textContent === "Loading...") n.remove(); });
+    throw err;
+  }
   if (seq !== memSeq) return;
   clearError("memory");
   list.replaceChildren();
@@ -7215,6 +7229,9 @@ async function paintRemember() {
   const up = isUp();
   // An invited person's device keeps its own passkey: the owner's published keys aren't for it.
   const memberHere = Boolean(INVITE) || isMemberDevice();
+  // Pausing is the owner's: on an invited person's device it stays out of view from the start,
+  // not only once who they are has loaded.
+  if (memberHere) $("pause").hidden = true;
   const pub = !memberHere && !localStorage.getItem(SKIP_PUBLISHED) ? publishedVault(CONFIG_REPO) : null;
   const adopt = async () => { if (pub) adoptVault(bootVault = await pub); };
   if (!(await up)) { await adopt(); if (memberHere) showMemberStopped(); else showStopped(); return; }

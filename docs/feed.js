@@ -427,12 +427,18 @@ export function createFeedView(ctx) {
 
   function seedButton() {
     const b = btn("Draft from my memory", () => busy(b, async () => {
+      // Typed but unsaved text isn't replaced without a word.
+      const saved = (state.feed && isStr(state.feed.prompt)) ? state.feed.prompt : "";
+      if (state.editing && state.draft.trim() && state.draft !== saved
+          && typeof confirm === "function" && !confirm("Replace what you've typed with a draft from your memory?")) return;
       try {
         const res = await api("/api/feed/seed", { method: "POST", body: {} });
         state.editing = true;
         state.draft = isStr(res && res.prompt) ? res.prompt : "";
         renderPrompt();
-        toast("Draft ready. Look it over, then Save.");
+        toast(res && res.default
+          ? "Memory doesn't have enough to draft from yet, so this is the starting prompt. Edit it, then Save."
+          : "Draft ready. Look it over, then Save.");
       } catch (err) { toast(`Couldn't draft: ${errText(err)}`); }
     }), "feed-seed");
     return b;
@@ -920,7 +926,7 @@ export function createFeedView(ctx) {
     if (!state.dashes) state.dashes = { dashboards: [] };
     const list = dashList();
     const i = list.findIndex((x) => x.id === res.id);
-    if (i >= 0) list[i] = res; else list.unshift(res);
+    if (i >= 0) list[i] = res; else list.push(res);   // the server lists oldest first
     state.dashes.dashboards = list;
   }
 
@@ -1100,8 +1106,9 @@ export function createFeedView(ctx) {
     const mine = ++gen;
     const [f, d] = await Promise.allSettled([api(`/api/feed${tzQuery()}`), api("/api/dashboards")]);
     if (mine !== gen) return;   // a newer load (or leaving the tab) took over
-    if (f.status === "fulfilled") state.feed = f.value;
-    if (d.status === "fulfilled") state.dashes = d.value;
+    // A failed load shows nothing old: what's there may be from before a sign-out.
+    state.feed = f.status === "fulfilled" ? f.value : null;
+    state.dashes = d.status === "fulfilled" ? d.value : null;
     const failed = [f, d].find((r) => r.status === "rejected");
     state.error = failed ? `Couldn't load: ${errText(failed.reason)}` : "";
     render();
@@ -1116,5 +1123,13 @@ export function createFeedView(ctx) {
     onVisible = null;
   }
 
-  return { root, load, stop };
+  // Signing out: nothing of this person's stays in the view.
+  function reset() {
+    stop();
+    Object.assign(state, { mode: "feed", feed: null, dashes: null, error: "", promptOpen: false, editing: false,
+      draft: "", openSources: new Set(), dashId: null, section: {}, newOpen: false, editOpen: false });
+    render();
+  }
+
+  return { root, load, stop, reset };
 }
