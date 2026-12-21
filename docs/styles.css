@@ -107,6 +107,7 @@ nav button { position: relative; }
 .count.info { background: #3b82f6; }
 .banner { border: 1px solid #8a5200; color: #8a5200; border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; font-size: 14px; }
 @media (prefers-color-scheme: dark) { .banner { color: #f0a640; border-color: #f0a640; } }
+.banner.bad { border-color: var(--bad); color: var(--bad); font-weight: 600; }
 .tab-error { color: var(--bad); font-size: 14px; }
 .intro { font-size: 14px; margin: 4px 0 10px; }
 button:disabled { opacity: .45; cursor: default; }

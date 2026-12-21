@@ -9,6 +9,7 @@
 import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=4"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
+import { generationCheck } from "./rollback.js?v=1";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
@@ -18,7 +19,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=6";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.123";
+const PAGE_VERSION = "0.0.124";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -845,6 +846,25 @@ async function resumeAfterStart(secrets) {
 // Encrypted storage: the key stays with the user and goes only to the verified enclave.
 
 
+// Storage rollback check. Tinfoil's volumes can be swapped for an older copy by whoever runs the
+// host; the key is yours, so they can bring back an older copy but can't forge a newer one.
+// Discreto counts unlocks on the volume (generation); this device keeps the highest count it
+// has seen and says so if Discreto ever reports a lower one.
+const GEN_KEY = "discreto.volumeGeneration";
+function checkGeneration(gen) {
+  let seen = 0;
+  try { seen = Number(localStorage.getItem(GEN_KEY)) || 0; } catch {}
+  const r = generationCheck(gen, seen);
+  if (r.rolledBack) {
+    const b = $("rollback-banner");
+    b.textContent = `Discreto's storage looks older than the copy this device saw before (unlock ${gen}, after ${seen} here). ` +
+      "Someone with access to Tinfoil's servers may have brought back an older copy. Recent chats, memory or approvals may be missing; don't approve anything until you've checked.";
+    b.hidden = false;
+    return;
+  }
+  if (r.keep !== seen) { try { localStorage.setItem(GEN_KEY, String(r.keep)); } catch {} }
+}
+
 let lastKeyChecked = true;
 async function unlockStorage(key, initialize) {
   const msg = $("storage-msg");
@@ -852,6 +872,7 @@ async function unlockStorage(key, initialize) {
   msg.textContent = initialize ? "Setting up storage..." : "Unlocking...";
   try {
     const res = await api("/api/storage/unlock", { method: "POST", body: { key, initialize } });
+    if (res) checkGeneration(res.generation);
     $("storage").hidden = true;
     storageOpen = true;
     syncApp();
@@ -883,7 +904,11 @@ function reloadActive() {
 let storageOpen = false;
 async function checkStorage() {
   let state;
-  try { state = (await api("/api/storage")).state; } catch { return; }
+  try {
+    const st = await api("/api/storage");
+    state = st.state;
+    checkGeneration(st.generation);
+  } catch { return; }
   storageOpen = state !== "locked";
   syncApp();
   if (storageOpen) { $("storage").hidden = true; return; }
