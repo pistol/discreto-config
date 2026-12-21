@@ -573,13 +573,13 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     } catch (err) {
       t.watch(false);
       if (t.cancelled) return;
-      turn = null; set("ready"); onError(t.stalled ? t.error : err?.message || "Voice failed."); return;
+      turn = null; set("ready"); onError(t.stalled ? t.error : err?.message || "Voice didn't work just now. Tap the mic to try again."); return;
     }
     if (t.cancelled) { res.body?.cancel().catch(() => {}); return; }
     if (!res.ok) {
       turn = null; set("ready");
-      onError(res.status === 409 ? "Discreto is paused." : res.status === 413 || res.status === 422
-        ? "That was too long. Keep a question under a minute." : `Voice failed (${res.status}).`);
+      onError(res.status === 409 ? "Discreto is paused. Turn it back on with the pause button, then try again." : res.status === 413 || res.status === 422
+        ? "That was too long. Keep a question under a minute." : "Voice didn't work just now. Tap the mic to try again.");
       return;
     }
     const lines = lineReader();

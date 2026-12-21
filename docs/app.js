@@ -18,7 +18,7 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=11";
+import { createVoice, timingLine, transcript } from "./voice.js?v=12";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=2";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.135";
+const PAGE_VERSION = "0.0.136";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -139,7 +139,7 @@ async function openSession() {
   if (!res.ok) {
     let detail = "";
     try { detail = (await res.json()).detail || ""; } catch {}
-    const err = new Error(`${detail || "Sign-in failed"} (${res.status})`);
+    const err = new Error(detail ? plainDetail(detail) : "Couldn't sign in. Try again in a minute.");
     err.status = res.status;
     throw err;
   }
@@ -180,6 +180,14 @@ function endSession() {
   const s = session;
   session = null;
   if (s && client) signedFetch(s, "/api/session/end", "POST", enc.encode("{}")).catch(() => {});
+}
+
+// A broker answer as a person reads it: its own words with a capital first letter, or a plain
+// line when it gave none.
+function plainDetail(detail) {
+  const d = String(detail || "").trim();
+  if (!d) return "Something went wrong. Try again in a minute.";
+  return d.charAt(0).toUpperCase() + d.slice(1);
 }
 
 async function apiCall(path, { method = "GET", body, quiet = false, signal } = {}) {
@@ -245,7 +253,7 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     else if (!quiet) watchRestart(typeof said !== "string" ? UNREACHABLE_BANNER
       : /update/i.test(said) ? UPDATING_BANNER : /stopping after being idle/i.test(said) ? STOPPING_BANNER : UNREACHABLE_BANNER);
     if (typeof said === "string" && said) {
-      const err = new Error(`${said} (${res.status})`);
+      const err = new Error(plainDetail(said));
       err.status = res.status;
       throw err;
     }
@@ -255,8 +263,9 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     // A detail is a line, or { message, chat_id } when a chat turn failed after saving.
     let info = null;
     try { info = (await res.json()).detail; } catch {}
-    detail = (info && typeof info === "object" ? info.message : info) || res.statusText;
-    const err = new Error(detail ? `${detail} (${res.status})` : `Request failed (${res.status})`);
+    detail = (info && typeof info === "object" ? info.message : info) || "";
+    // The code stays on err.status for the page; people get words, not "(500)".
+    const err = new Error(plainDetail(detail));
     err.status = res.status;
     if (info && typeof info === "object" && typeof info.chat_id === "string") err.chatId = info.chat_id;
     throw err;
@@ -1293,7 +1302,7 @@ $("invite-form").addEventListener("submit", async (e) => {
   if (!r.ok && !joined) {
     msg.textContent = r.status === 404
       ? "This invite has expired, was already used, or was cancelled. Ask for a new link."
-      : `Couldn't join: ${r.detail || `error ${r.status}`}`;
+      : `Couldn't join: ${r.detail || "something went wrong. Try again in a minute"}`;
     go.disabled = false;
     return;
   }
@@ -1334,7 +1343,7 @@ async function memberFlow(auto, given = null) {
     if (!kept.storageKey) { memberSays(`Discreto restarted and its data is locked. ${SHARED_NOTE}`); return; }
     memberSays("Unlocking Discreto...");
     const r = await enclavePost("/api/storage/unlock-key", { key: kept.storageKey });
-    if (!r.ok) { memberSays(`Couldn't unlock Discreto: ${r.detail || `error ${r.status}`}. ${SHARED_NOTE}`); return; }
+    if (!r.ok) { memberSays(`Couldn't unlock Discreto: ${r.detail || "something went wrong"}. ${SHARED_NOTE}`); return; }
   } else if (h && h.storage === "frozen") {
     memberSays("Discreto is updating. Try again in a minute."); return;
   }
@@ -3556,15 +3565,20 @@ function followTurn(turn, steps) {
   let stop = false;
   let have = [];
   const gen = chatGen;
+  // The first look comes quickly, so the first step shows at once; after that once a second
+  // while steps come, easing to every 2 s while nothing new arrives (a long model call).
+  let wait = 300, quiet = 0;
   (async () => {
     while (!stop) {
-      await pause(1000);
+      await pause(wait);
       if (stop || gen !== chatGen) break;
       if (!pageVisible()) continue;
       try {
         const { list, live } = await liveSteps(turn, have);
         if (stop) break;
         steps.status(live.status, live.now);
+        quiet = list.length > have.length ? 0 : quiet + 1;
+        wait = quiet >= 3 ? 2000 : 1000;
         if (list.length > have.length) {
           have = list;
           const follow = nearEnd();
@@ -3684,7 +3698,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
       paintPause(true);
       holdQueue = true; // queued messages wait for the next one they send, after they resume
       addMessage("assistant", "Agents are paused. Resume them with the pause button, then Retry.", { cls: "error", prompt: message });
-    } else if (err.status === 404 && chatId && /no such conversation/.test(err.message)) {
+    } else if (err.status === 404 && chatId && /no such conversation/i.test(err.message)) {
       // Deleted on another device: the next message starts a new conversation.
       chatId = null;
       chatTitle = "";
@@ -4019,7 +4033,7 @@ async function openChat(id) {
   try { chat = await api(`/api/chats/${encodeURIComponent(id)}`); } catch (err) {
     if (my !== openSeq) return false;
     // Gone for good: start fresh. Anything else (locked storage, a restart): try again on the next visit.
-    const current = id === chatId, gone = /\(404\)/.test(err.message);
+    const current = id === chatId, gone = err.status === 404;
     if (current && gone) { chatId = null; pendingTurn = null; saveChat(); }
     else if (current) chatRestored = false;
     // The open conversation deleted on another device just starts fresh, with no message.
@@ -5889,7 +5903,7 @@ function approvalCard(r) {
       else if (err.status === 409 && /already|decision/i.test(err.message)) {
         // Already ran (a step runs once), still running, or a decision's step: the server says which.
         status.textContent = err.message.replace(/ \(409\)$/, "");
-        ok = !/failed/.test(err.message);
+        ok = !/failed/i.test(err.message);
         final = true;
       } else { ok = false; final = !err.cutOff; status.textContent = `Failed: ${err.message}`; }
     }

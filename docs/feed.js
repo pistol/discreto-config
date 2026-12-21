@@ -1072,9 +1072,16 @@ export function createFeedView(ctx) {
       return;
     }
     try {
+      // A small look at what's still running; the posts and pages are read again only once
+      // something being waited on has finished.
+      const st = await api("/api/feed/status", { quiet: true });
+      if (mine !== gen) return;
+      const feedDone = state.feed && state.feed.running && !(st && st.feed);
+      const still = new Set((st && st.dashboards) || []);
+      const dashDone = dashList().some((x) => x.running && !still.has(x.id));
       const [f, d] = await Promise.all([
-        state.feed && state.feed.running ? api("/api/feed", { quiet: true }) : null,
-        dashList().some((x) => x.running) ? api("/api/dashboards", { quiet: true }) : null,
+        feedDone ? api("/api/feed", { quiet: true }) : null,
+        dashDone ? api("/api/dashboards", { quiet: true }) : null,
       ]);
       if (mine !== gen) return;   // left the tab, or a newer load, while this one waited
       const gate = (x) => (x ? `${x.storage}|${x.enabled}` : "");
