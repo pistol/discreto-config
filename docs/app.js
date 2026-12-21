@@ -10,6 +10,7 @@ import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=4"; // bundled tinfoil
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=4";
 import { generationCheck } from "./rollback.js?v=1";
+import { EXPORT_GUIDES, uploadExport, bytesText, snippetParts } from "./archive.js?v=1";
 import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=1";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
@@ -20,7 +21,7 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=7";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.128";
+const PAGE_VERSION = "0.0.129";
 
 const $ = (id) => document.getElementById(id);
 // Never inside another site's frame, where a page on top could steer a tap.
@@ -2358,12 +2359,12 @@ function alertLine(text) {
 // Tabs
 
 const loaders = { cards: loadCards, approvals: loadApprovals, memory: loadMemory, log: loadLog,
-  people: loadPeople, settings: loadSettings };
+  people: loadPeople, settings: loadSettings, archive: loadArchive };
 
 // The tabs the iPhone app's own tab bar shows. People and Settings open from the rail, the
 // gear and the Settings page, so the app's bar stays as it is.
 const TABS = ["chat", "cards", "approvals", "memory", "log"];
-const PAGES = [...TABS, "people", "settings"];
+const PAGES = [...TABS, "archive", "people", "settings"];
 const tabFromHash = () => { const h = location.hash.slice(1); return PAGES.includes(h) ? h : "chat"; };
 
 // The open tab lives in the address (#approvals), so a reload or a shared link opens the same tab.
@@ -2949,6 +2950,7 @@ const STEP_TOOLS = {
   "calendar.list": ["Checked your calendar", "Check your calendar", "Checking your calendar"],
   "memory.read": ["Read what it remembers", "Read memory", "Reading memory"],
   "memory.write": ["Remembered something", "Remember something", "Remembering something"],
+  "archive.search": ["Searched your imported chats", "Search imported chats", "Searching imported chats"],
   "web.search": ["Searched the web", "Search the web", "Searching the web"],
 };
 
@@ -5360,6 +5362,231 @@ $("memimp-save").addEventListener("click", async () => {
     $("memimp-msg").textContent = `Couldn't save: ${err.message}`;
     $("memimp-save").disabled = false;
   }
+});
+
+
+// Archive: full exports from other assistants, read and kept in the enclave. Chats and files
+// to browse, and one search across both. Imported text is shown as text; an assistant's reply
+// goes through the same safe Markdown as Discreto's own.
+const arch = { view: "chats", source: "", offset: 0, q: "", seq: 0, pick: null, polling: null };
+const ARCH_NAMES = { chatgpt: "ChatGPT", claude: "Claude", grok: "Grok", muse: "Muse", other: "Other" };
+const PAGE_N = 50;
+
+function archPick(a) {
+  arch.pick = a;
+  for (const b of $("archive-pick").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.a === a));
+  $("archive-steps").replaceChildren(...EXPORT_GUIDES[a].steps.map((t) => el("li", t)));
+  $("archive-file-row").hidden = false;
+  $("archive-go").disabled = !$("archive-file").files.length;
+}
+for (const b of $("archive-pick").querySelectorAll("button")) b.addEventListener("click", () => archPick(b.dataset.a));
+$("archive-file").addEventListener("change", () => { $("archive-go").disabled = !$("archive-file").files.length || !arch.pick; $("archive-msg").textContent = ""; });
+$("memory-to-archive").addEventListener("click", () => showTab("archive"));
+
+function archJobText(job) {
+  const c = job.counts || {};
+  const parts = [];
+  if (c.chats || c.updated_chats) parts.push(`${c.chats || 0} chats${c.updated_chats ? ` (${c.updated_chats} updated)` : ""}`);
+  if (c.files) parts.push(`${c.files} files`);
+  if (job.state === "running") return `Reading the export in the enclave${parts.length ? `: ${parts.join(", ")} so far` : ""}...`;
+  if (job.state === "failed") return `The import stopped: ${job.error || "unknown error"}`;
+  const skipped = c.skipped_files ? ` ${c.skipped_files} files were too large or out of room and were left out.` : "";
+  return parts.length ? `Imported ${parts.join(" and ")} from ${ARCH_NAMES[c.source] || "the export"}.${skipped}`
+    : `Nothing new to import from that file.${skipped}`;
+}
+
+function archPoll() {
+  clearTimeout(arch.polling);
+  arch.polling = setTimeout(async () => {
+    try {
+      const s = await api("/api/archive", { quiet: true });
+      if (s.job) $("archive-msg").textContent = archJobText(s.job);
+      if (s.job && s.job.running) { archPoll(); return; }
+      $("archive-progress").hidden = true;
+      $("archive-go").disabled = false;
+      await loadArchive();
+    } catch { archPoll(); }
+  }, 2000);
+}
+
+$("archive-go").addEventListener("click", async () => {
+  const file = $("archive-file").files[0];
+  if (!file || !arch.pick) return;
+  $("archive-go").disabled = true;
+  const bar = $("archive-progress");
+  bar.hidden = false;
+  bar.value = 0;
+  $("archive-msg").textContent = `Sending ${file.name} (${bytesText(file.size)}) to the enclave...`;
+  try {
+    await uploadExport(file, EXPORT_GUIDES[arch.pick].source, (path, body) => api(path, { method: "POST", body }),
+      (sent, total) => {
+        bar.value = Math.round((sent / total) * 100);
+        $("archive-msg").textContent = `Sending ${file.name}: ${bytesText(sent)} of ${bytesText(total)}. Keep this page open.`;
+      });
+    $("archive-file").value = "";
+    $("archive-msg").textContent = "Reading the export in the enclave...";
+    archPoll();
+  } catch (err) {
+    bar.hidden = true;
+    $("archive-go").disabled = false;
+    $("archive-msg").textContent = `Couldn't import: ${err.message}`;
+  }
+});
+
+function archSources(sources, storage) {
+  const box = $("archive-sources");
+  box.replaceChildren();
+  const keys = Object.keys(sources || {});
+  if (!keys.length) {
+    box.append(el("p", storage === "locked" ? "Unlock storage to see your archive." : "Nothing imported yet. Open Import an export to start.", "meta"));
+    return;
+  }
+  for (const k of keys) {
+    const v = sources[k];
+    const d = el("div", null, "src");
+    d.append(el("span", `${v.name}: ${v.chats} chats, ${v.files} files${v.bytes ? ` (${bytesText(v.bytes)})` : ""}`));
+    const del = button("Delete", () => {}, "danger");
+    armTwoTaps(del, "Tap again to delete", async () => {
+      del.disabled = true;
+      try { await api(`/api/archive/source/${k}`, { method: "DELETE" }); await loadArchive(); }
+      catch (err) { del.disabled = false; showError("archive", err); }
+    });
+    d.append(del);
+    box.append(d);
+  }
+}
+
+function archItem(title, sub, onOpen, snippet) {
+  const li = el("li");
+  li.append(el("div", title, "t"));
+  if (snippet) {
+    const sn = el("div", null, "s");
+    for (const p of snippetParts(snippet)) sn.append(p.hit ? el("mark", p.text) : document.createTextNode(p.text));
+    li.append(sn);
+  }
+  if (sub) li.append(el("div", sub, "meta"));
+  li.tabIndex = 0;
+  li.addEventListener("click", onOpen);
+  li.addEventListener("keydown", (e) => { if (e.key === "Enter") onOpen(); });
+  return li;
+}
+
+async function loadArchive({ more = false } = {}) {
+  const seq = ++arch.seq;
+  if (!more) arch.offset = 0;
+  const src = arch.source ? `source=${arch.source}&` : "";
+  const list = $("archive-list");
+  if (!more) {
+    const s = await api("/api/archive");
+    if (seq !== arch.seq) return;
+    archSources(s.sources, s.storage);
+    if (s.job && (s.job.running || !$("archive-msg").textContent)) $("archive-msg").textContent = archJobText(s.job);
+    if (s.job && s.job.running) archPoll();
+  }
+  clearError("archive");
+  let rows, kind;
+  if (arch.q) {
+    kind = "search";
+    rows = await api(`/api/archive/search?${src}q=${encodeURIComponent(arch.q)}&offset=${arch.offset}`);
+  } else {
+    kind = arch.view;
+    rows = await api(`/api/archive/${arch.view}?${src}offset=${arch.offset}&limit=${PAGE_N}`);
+  }
+  if (seq !== arch.seq) return;
+  if (!more) list.replaceChildren();
+  for (const r of rows) {
+    const when = r.updated || r.created;
+    if (kind === "chats") {
+      list.append(archItem(r.title, `${ARCH_NAMES[r.source] || r.source} · ${r.messages} messages${when ? ` · ${since(when)}` : ""}`, () => openArchiveChat(r.id)));
+    } else if (kind === "files") {
+      list.append(archItem(r.name, `${ARCH_NAMES[r.source] || r.source} · ${bytesText(r.size)}${when ? ` · ${since(when)}` : ""}`, () => openArchiveFile(r.id)));
+    } else {
+      const sub = `${ARCH_NAMES[r.source] || r.source} · ${r.kind === "file" ? "file" : r.role === "user" ? "you" : "reply"}${r.created ? ` · ${since(r.created)}` : ""}`;
+      list.append(archItem(r.title, sub, () => (r.kind === "file" ? openArchiveFile(r.file_id) : openArchiveChat(r.chat_id, r.idx)), r.snippet));
+    }
+  }
+  arch.offset += rows.length;
+  $("archive-more").hidden = rows.length < (kind === "search" ? 30 : PAGE_N);
+  $("archive-note").textContent = !more && !rows.length ? (arch.q ? "Nothing matches." : "") : "";
+  $("archive-chat").hidden = true;
+  list.hidden = false;
+}
+
+async function openArchiveChat(id, hitIdx) {
+  try {
+    const c = await api(`/api/archive/chat/${encodeURIComponent(id)}`);
+    $("archive-chat-title").textContent = c.title;
+    $("archive-chat-meta").textContent = `${ARCH_NAMES[c.source] || c.source} · ${c.items.length} messages${c.created ? ` · started ${since(c.created)}` : ""}`;
+    const box = $("archive-msgs");
+    box.replaceChildren();
+    let hitEl = null;
+    for (const m of c.items) {
+      const d = el("div", null, `am ${m.role === "user" ? "user" : ""}`);
+      d.append(el("div", m.role === "user" ? "You" : m.role === "tool" ? "Tool" : ARCH_NAMES[c.source] || "Assistant", "who"));
+      d.append(m.role === "user" ? el("div", m.text) : renderMarkdown(m.text));
+      if (m.idx === hitIdx) { d.classList.add("hit"); hitEl = d; }
+      box.append(d);
+    }
+    const fl = $("archive-chat-files");
+    fl.replaceChildren(...c.files.map((f) => archItem(f.name, bytesText(f.size), () => openArchiveFile(f.id))));
+    $("archive-list").hidden = true;
+    $("archive-more").hidden = true;
+    $("archive-chat").hidden = false;
+    (hitEl || $("archive-chat")).scrollIntoView({ block: hitEl ? "center" : "start" });
+  } catch (err) { showError("archive", err); }
+}
+
+const SHOW_INLINE = /^image\/(png|jpeg|gif|webp)$/;
+function archShowDoc(title, meta, nodes) {
+  $("archive-chat-title").textContent = title;
+  $("archive-chat-meta").textContent = meta;
+  $("archive-msgs").replaceChildren(...nodes);
+  $("archive-chat-files").replaceChildren();
+  $("archive-list").hidden = true;
+  $("archive-more").hidden = true;
+  $("archive-chat").hidden = false;
+  $("archive-chat").scrollIntoView({ block: "start" });
+}
+async function openArchiveFile(id) {
+  try {
+    const f = await api(`/api/archive/file/${encodeURIComponent(id)}`);
+    if (f.data && SHOW_INLINE.test(f.mime)) {
+      const img = el("img");
+      img.src = `data:${f.mime};base64,${f.data}`;
+      img.alt = f.name;
+      const save = el("a", "Save this file");
+      save.href = img.src;
+      save.download = f.name;
+      archShowDoc(f.name, `${ARCH_NAMES[f.source] || f.source} · image`, [img, el("p", null), save]);
+    } else if (f.data) {
+      const a = el("a");
+      a.href = `data:application/octet-stream;base64,${f.data}`;
+      a.download = f.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+    } else if (f.text) {
+      archShowDoc(f.name, `${ARCH_NAMES[f.source] || f.source} · text file`, [el("div", f.text, "am")]);
+    }
+  } catch (err) { showError("archive", err); }
+}
+
+$("archive-back").addEventListener("click", () => { $("archive-chat").hidden = true; $("archive-list").hidden = false; $("archive-more").hidden = $("archive-list").children.length < PAGE_N; });
+$("archive-more").addEventListener("click", () => loadArchive({ more: true }).catch((err) => showError("archive", err)));
+$("archive-source").addEventListener("change", () => { arch.source = $("archive-source").value; loadArchive().catch((err) => showError("archive", err)); });
+for (const b of $("archive-view").querySelectorAll("button")) {
+  b.addEventListener("click", () => {
+    arch.view = b.dataset.v;
+    for (const x of $("archive-view").querySelectorAll("button")) x.classList.toggle("on", x === b);
+    $("archive-q").value = "";
+    arch.q = "";
+    loadArchive().catch((err) => showError("archive", err));
+  });
+}
+let archTimer = null;
+$("archive-q").addEventListener("input", () => {
+  clearTimeout(archTimer);
+  archTimer = setTimeout(() => { arch.q = $("archive-q").value.trim(); loadArchive().catch((err) => showError("archive", err)); }, 300);
 });
 
 // Import a saved database (one recovered from an old volume) into the unlocked storage.
