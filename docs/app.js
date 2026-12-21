@@ -6,7 +6,7 @@
 // Every string from the server is rendered with textContent, never as HTML,
 // because card text comes from email. Chat replies go through renderMarkdown,
 // which builds DOM nodes the same way.
-import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=3"; // bundled tinfoil@1.4.0, see vendor/README
+import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=4"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=3";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
