@@ -4,7 +4,7 @@
   "config_repo_name": "discreto-config",
   "org": "discreto",
   "instance": "app",
-  "digest": "sha256:38b28969f8b23abe1e8d86213f501ff26438c6779e6c0f1dbab129ffaf874b4c",
+  "digest": "sha256:a1d2222522dfa81927ce96c892f38ba5ebaea2e3b5b5a993f423b2ab3eadb315",
   "mail_secret": false,
   "google": false,
   "google_callback_on_web": false,
@@ -14,5 +14,6 @@
   "freeze": true,
   "container_id": "4b4989ce-7a75-4977-9436-010a64c701de",
   "idle_minutes": 60,
-  "web_domain": "discreto.valentin.pistol.net"
+  "web_domain": "discreto.valentin.pistol.net",
+  "owner_token_sha256": {}
 }
