@@ -18,7 +18,7 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=10";
+import { createVoice, timingLine, transcript } from "./voice.js?v=11";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
@@ -26,7 +26,7 @@ import { createFeedView } from "./feed.js?v=2";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.134";
+const PAGE_VERSION = "0.0.135";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -77,7 +77,8 @@ const INVITE_KEY = "discreto.invite";
 const INVITE = (() => {
   const fromLink = inviteFromHash(location.hash);
   try {
-    if (fromLink) sessionStorage.setItem(INVITE_KEY, fromLink);
+    // Not on a device already signed in with a token (the owner opening a link they made).
+    if (fromLink && !localStorage.getItem(TOKEN_KEY)) sessionStorage.setItem(INVITE_KEY, fromLink);
     return fromLink || sessionStorage.getItem(INVITE_KEY) || "";
   } catch { return fromLink; }
 })();
@@ -209,6 +210,8 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     }
   } catch (err) {
     if (err.signedOut) throw err;
+    // Called off by the caller (voice cut in, or closed): no outage, nothing to follow.
+    if (err?.name === "AbortError" || signal?.aborted) throw err;
     if (err.status === 401 || err.status === 403) {
       signOut();
       throw new Error("Your token was not accepted.");
@@ -478,6 +481,7 @@ $("login-form").addEventListener("submit", async (e) => {
   token = $("token").value.trim();
   if ($("remember").checked) localStorage.setItem(TOKEN_KEY, token);
   $("token").value = "";
+  inviteDone();   // the owner signing in: an invite link opened in this tab isn't theirs to use
   await start();
 });
 
@@ -1282,12 +1286,10 @@ $("invite-form").addEventListener("submit", async (e) => {
     memberFlow(false, keys);
     return;
   }
-  if (r.status === 404) {
-    inviteDone();
-    // A passkey made just now for an invite that turned out to be gone joins nothing: this
-    // device isn't a member's, so it doesn't open on the member sign-in next time.
-    if (!reuse) forgetMember();
-  }
+  if (r.status === 404) inviteDone();
+  // A passkey made just now joined nothing: this device isn't a member's, so it doesn't open on
+  // the member sign-in next time. (No answer at all keeps the mark: it may have joined.)
+  if (!r.ok && !joined && !reuse && r.status !== 0) forgetMember();
   if (!r.ok && !joined) {
     msg.textContent = r.status === 404
       ? "This invite has expired, was already used, or was cancelled. Ask for a new link."
@@ -3773,6 +3775,13 @@ function openPersonaMenu() {
 let currentAbout = null; // the plan item id the open saved conversation is about
 let chatGen = 0;         // bumps on every switch, so a late reply never lands in another conversation
 
+function unsentToBox(queue) {
+  const words = queue.map((q) => q.message).filter(Boolean).join("\n\n");
+  const input = $("chat-input");
+  if (words && !input.value.trim()) { input.value = words; autoGrow(); }
+  showToast(queue.length === 1 ? "Your queued message wasn't sent." : `${queue.length} queued messages weren't sent.`);
+}
+
 function clearChat() {
   chatGen++;
   lastContext = null;
@@ -3781,12 +3790,7 @@ function clearChat() {
   $("messages").replaceChildren();
   // Messages queued for the conversation you're leaving weren't sent: their words come back
   // to the box rather than vanish.
-  if (sendQueue.length) {
-    const words = sendQueue.map((q) => q.message).filter(Boolean).join("\n\n");
-    const input = $("chat-input");
-    if (words && !input.value.trim()) { input.value = words; autoGrow(); }
-    showToast(sendQueue.length === 1 ? "Your queued message wasn't sent." : `${sendQueue.length} queued messages weren't sent.`);
-  }
+  if (sendQueue.length) unsentToBox(sendQueue);
   sendQueue = [];
   holdQueue = false;
   paintQueue();
@@ -4102,9 +4106,14 @@ function resumeTurn(id, turn, prompt = "") {
       if (!chatId) { chatId = target; rememberPick(chatId); saveChat(); }
       // Reloading the conversation clears it, queue included. Messages queued for it still go,
       // once it's back, unless another conversation was opened meanwhile.
+      // Taken out of the queue first, so the reload (which hands a leftover queue back to the
+      // box as unsent) leaves them alone and they go once, from here.
       const waiting = sendQueue;
+      sendQueue = [];
+      paintQueue();
       const opened = await openChat(target);
       if (chatGen === gen + 1 && chatId === target && waiting.length) { sendQueue = waiting.concat(sendQueue); paintQueue(); }
+      else if (waiting.length) unsentToBox(waiting);
       // Still running after all this time: reopening it started a new follow of the same turn,
       // which owns the busy state and the queue from here.
       if (resumeSeq !== mySeq) return;
@@ -4186,6 +4195,7 @@ async function olderChats(row) {
   row.dataset.busy = "1";
   row.querySelector(".m-text").textContent = "Loading...";
   const last = chatList[chatList.length - 1];
+  const shown = chatList.length;
   try {
     const more = await api(`/api/chats?before=${encodeURIComponent(last.updated)}`);
     const have = new Set(chatList.map((c) => c.id));
@@ -4195,6 +4205,9 @@ async function olderChats(row) {
     showToast(`Couldn't load older conversations: ${err.message}`);
   }
   renderChatsMenu();
+  // The redraw took away the row that had focus: put it on the first older conversation.
+  const rows = $("chats-menu").querySelectorAll(".c-row .m-row");
+  (rows[shown] || $("chats-menu").querySelector(".c-more") || rows[rows.length - 1])?.focus();
 }
 
 function renderChatsMenu() {
@@ -5695,6 +5708,15 @@ async function loadApprovals() {
       const cards = items.map((r) => approvalCard(r));
       if (items.length > 1) h.append(approveAllButton(cards, items.length, name, g));
       list.append(h, ...cards);
+      // A long group (a big cleanup proposes many steps) shows its first 25; the rest are a tap
+      // away, and Approve all still covers every one.
+      if (cards.length > APPROVALS_SHOWN) {
+        const extra = cards.slice(APPROVALS_SHOWN);
+        extra.forEach((c) => { c.hidden = true; });
+        const more = el("li", null, "group-more");
+        more.append(button(`Show all ${items.length}`, () => { extra.forEach((c) => { c.hidden = false; }); more.remove(); }, "link"));
+        list.insertBefore(more, extra[0]);
+      }
     }
   }
 
@@ -5723,14 +5745,19 @@ function renderPlan(rest, done, byId) {
     box.append(sec);
   }
   if (done.length) {
+    // Built when first opened, and kept open across redraws if it was.
     const more = el("details", null, "plan-done");
     more.append(el("summary", `${done.length} done`));
     const dl = el("ul", null, "plan-list");
-    for (const it of done) dl.append(planRow(it, byId));
+    const fill = () => { if (!dl.children.length) for (const it of done) dl.append(planRow(it, byId)); };
+    more.addEventListener("toggle", () => { planDoneOpen = more.open; if (more.open) fill(); });
+    if (planDoneOpen) { fill(); more.open = true; }
     more.append(dl);
     box.append(more);
   }
 }
+let planDoneOpen = false;
+const APPROVALS_SHOWN = 25;
 
 function addTodoForm() {
   const form = el("form", null, "plan-add");
@@ -6201,7 +6228,8 @@ async function loadArchive({ more = false } = {}) {
     }
   }
   arch.offset += rows.length;
-  $("archive-more").hidden = rows.length < (kind === "search" ? 30 : PAGE_N);
+  arch.hasMore = rows.length >= (kind === "search" ? 30 : PAGE_N);
+  $("archive-more").hidden = !arch.hasMore;
   $("archive-note").textContent = !more && !rows.length ? (arch.q ? "Nothing matches." : "") : "";
   $("archive-chat").hidden = true;
   list.hidden = false;
@@ -6301,7 +6329,7 @@ async function openArchiveFile(id) {
   } catch (err) { showError("archive", err); }
 }
 
-$("archive-back").addEventListener("click", () => { $("archive-chat").hidden = true; $("archive-list").hidden = false; $("archive-more").hidden = $("archive-list").children.length < PAGE_N; });
+$("archive-back").addEventListener("click", () => { $("archive-chat").hidden = true; $("archive-list").hidden = false; $("archive-more").hidden = !arch.hasMore; });
 $("archive-more").addEventListener("click", () => loadArchive({ more: true }).catch((err) => showError("archive", err)));
 $("archive-source").addEventListener("change", () => { arch.source = $("archive-source").value; loadArchive().catch((err) => showError("archive", err)); });
 for (const b of $("archive-view").querySelectorAll("button")) {

@@ -993,3 +993,6 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
   .archive-sources .src button, .avatar-chip, .dec-btn { min-height: 44px; }
   .archive-sources .src button { font-size: 14px; }
 }
+/* Table cells keep whole words: with overflow-wrap anywhere they squeeze to a letter's width
+   instead of letting the table scroll sideways in its wrapper. */
+.md :is(th, td) { overflow-wrap: normal; }

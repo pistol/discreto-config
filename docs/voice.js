@@ -192,6 +192,10 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       src.connect(proc);
       if (micTap) src.connect(micTap);
       napping = false;
+      // Still "ready", so no state change starts the nap timer: start it here, in case nothing
+      // listens after all.
+      clearTimeout(napTimer);
+      if (state === "ready") napTimer = setTimeout(nap, NAP_S * 1000);
     })().finally(() => { waking = null; });
     return waking;
   }
@@ -281,6 +285,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     clearInterval(synthPoll);
     synthPoll = null;
     napping = false;
+    waking = null;
     try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); micTap?.disconnect(); outBus?.disconnect(); outTap?.disconnect(); } catch { /* already gone */ }
     stream?.getTracks().forEach((t) => t.stop());
     // Let the closing sound finish before the audio stops.
