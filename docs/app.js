@@ -22,11 +22,11 @@ import { createVoice, timingLine, transcript } from "./voice.js?v=8";
 import { createCards } from "./genui.js?v=1";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
-import { createFeedView } from "./feed.js?v=1";
+import { createFeedView } from "./feed.js?v=2";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.131";
+const PAGE_VERSION = "0.0.132";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -933,6 +933,8 @@ async function unlockStorage(key, initialize) {
     // Counts read before the unlock came from the empty locked database, so read them again.
     refreshBadges();
     syncFeedRail();
+    // Read while locked, the Connectors switch came from the empty in-memory data: read it again.
+    showConnectorsTab();
     if (!lastKeyChecked) { showToast("Storage was already open, so this key wasn't checked or saved."); return true; }
     storageKeyMem = key;
     if (vaultUpdate) vaultUpdate({ storageKey: key }).catch(() => {});
@@ -1988,13 +1990,20 @@ feedView = createFeedView({
 });
 $("tab-feed").append(feedView.root);
 
-async function syncFeedRail() {
-  const owner = !(me && me.role === "member");
-  if (!owner || !storageOpen) { $("feed-tab").hidden = true; return; }
-  try {
-    const f = await api("/api/feed", { quiet: true });
-    $("feed-tab").hidden = !(f && f.enabled);
-  } catch { $("feed-tab").hidden = true; }
+// Called from the storage check, the unlock and who-you-are, which often land together on
+// boot: one read of /api/feed serves all of them.
+let feedRailJob = null;
+function syncFeedRail() {
+  if (feedRailJob) return feedRailJob;
+  feedRailJob = (async () => {
+    const owner = !(me && me.role === "member");
+    if (!owner || !storageOpen) { $("feed-tab").hidden = true; return; }
+    try {
+      const f = await api("/api/feed", { quiet: true });
+      $("feed-tab").hidden = !(f && f.enabled);
+    } catch { $("feed-tab").hidden = true; }
+  })().finally(() => { feedRailJob = null; });
+  return feedRailJob;
 }
 
 async function feedSettings() {
@@ -3064,14 +3073,30 @@ async function copyChat() {
   showToast((await copyText(text)) ? "Copied the conversation." : "Couldn't copy here.");
 }
 
-function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true, files = null, promptFiles = null } = {}) {
+function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true, files = null, promptFiles = null, later = null } = {}) {
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
   div.copyText = text;
+  const thoughtFor = usage?.ms ? `Thought for ${Math.max(1, Math.round(usage.ms / 1000))}s` : "Thought process";
   if (who === "assistant" && trace?.length) {
     div.append(stepsBlock(trace, { ms: usage?.wall_ms || usage?.ms || 0 }).node);
-  } else if (who === "assistant" && thinking) {
+  } else if (who === "assistant" && later?.steps) {
+    // An older reply: its steps come from the server when the block is first opened.
+    div.append(stepsBlock([], { ms: usage?.wall_ms || usage?.ms || 0, count: later.steps, load: later.load }).node);
+  } else if (who === "assistant" && (thinking || later?.thinking)) {
     const d = el("details", null, "thought");
-    d.append(el("summary", usage?.ms ? `Thought for ${Math.max(1, Math.round(usage.ms / 1000))}s` : "Thought process"), el("div", thinking, "thought-body"));
+    const body = el("div", thinking || "Loading...", "thought-body");
+    d.append(el("summary", thoughtFor), body);
+    if (!thinking) {
+      let asked = false;
+      d.addEventListener("toggle", async () => {
+        if (!d.open || asked) return;
+        asked = true;
+        try { body.textContent = (await later.load()).thinking || "Nothing was kept."; } catch (err) {
+          body.textContent = `Couldn't load it: ${err.message}`;
+          asked = false;
+        }
+      });
+    }
     div.append(d);
   }
   if (who !== "assistant" && files?.length) div.append(fileChips(files));
@@ -3198,7 +3223,7 @@ function stepRow(e) {
 // A steps block. Live, it opens and grows as steps arrive; finish() folds it under a
 // "Worked for" line. Steps never change once shown, so new ones are only appended, except
 // that a repeat of the tool on the last row raises that row's count.
-function stepsBlock(trace, { live = false, ms = 0 } = {}) {
+function stepsBlock(trace, { live = false, ms = 0, count = 0, load = null } = {}) {
   const node = el("div", null, "steps");
   const head = el("button", null, "steps-head");
   head.type = "button";
@@ -3208,7 +3233,29 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   node.append(head, body);
   let shown = 0;
   const t0 = Date.now();
-  head.addEventListener("click", () => node.classList.toggle("open"));
+  // load: an older reply's steps, fetched the first time the block is opened.
+  let pending = load, failed = null;
+  head.addEventListener("click", async () => {
+    node.classList.toggle("open");
+    if (!pending || !node.classList.contains("open")) return;
+    const get = pending;
+    pending = null;
+    if (failed) failed.remove();
+    const wait = failed = el("div", "Loading...", "step");
+    body.insertBefore(wait, body.firstChild);
+    try {
+      const got = await get();
+      wait.remove();
+      failed = null;
+      const done = body.lastChild;   // keep the Done row last
+      const before = shown;
+      add(Array.isArray(got.trace) ? got.trace : []);
+      if (done && shown > before) body.append(done);
+    } catch (err) {
+      wait.textContent = `Couldn't load the steps: ${err.message}`;
+      pending = get;
+    }
+  });
   // A live line on a job the turn waits on (a whole-mailbox scan), kept below the steps.
   const statusRow = el("div", null, "step-joblive");
   statusRow.hidden = true;
@@ -3241,7 +3288,7 @@ function stepsBlock(trace, { live = false, ms = 0 } = {}) {
   const finish = (list, took) => {
     add(list);
     statusRow.remove();
-    const n = list.length;
+    const n = list.length || count;
     label.textContent = `Worked for ${secs(took || Date.now() - t0)} · ${n} step${n === 1 ? "" : "s"}`;
     const done = el("div", null, "step step-done ok");
     done.append(el("span", "✓", "step-mark"), el("span", "Done", "step-k"));
@@ -3916,9 +3963,13 @@ async function openChat(id) {
     const usage = m.usage ? summarizeUsage({ usage: m.usage, cost_usd: m.cost_usd }) : null;
     if (m.who === "assistant") noteSpeed(m.usage, `${chat.id}:${m.ts}`);
     if (m.who === "user") asked = m.text;
+    const later = m.who === "assistant" && (m.trace_n || m.thinking_later) ? {
+      steps: m.trace_n || 0, thinking: Boolean(m.thinking_later),
+      load: () => api(`/api/chats/${encodeURIComponent(chat.id)}/detail?ts=${encodeURIComponent(m.ts)}`),
+    } : null;
     addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
       trace: m.trace || null, prompt: m.who === "assistant" ? asked : "", scroll: false,
-      files: Array.isArray(m.files) ? m.files : null });
+      files: Array.isArray(m.files) ? m.files : null, later });
     if (m.who === "assistant" && m.usage) setContext(m.usage);
   }
   scrollToEnd(); // once, not per message: each scroll forces a layout
@@ -4002,7 +4053,10 @@ async function openChatsMenu() {
   $("chat-list").setAttribute("aria-expanded", "true");
   menu.replaceChildren(el("div", "Loading...", "m-head"));
   placeChatsMenu();
-  try { chatList = await api("/api/chats"); } catch (err) {
+  try {
+    chatList = await api("/api/chats");
+    chatsMore = chatList.length >= CHATS_PAGE;
+  } catch (err) {
     menu.replaceChildren(el("div", err.message, "m-head"));
     return;
   }
@@ -4026,6 +4080,25 @@ function placeMenu(menu, trigger) {
 const INCOG_ICON = ["M3 3l18 18", "M10.6 10.6a2 2 0 0 0 2.8 2.8",
   "M9.4 5.2A9.8 9.8 0 0 1 12 5c5 0 9 5 9 7a10.6 10.6 0 0 1-2.6 3.6",
   "M6.4 6.4C4.3 7.8 3 10 3 12c0 2 4 7 9 7a9.6 9.6 0 0 0 4.2-1"];
+
+// The server lists conversations 50 at a time; older ones come on request.
+const CHATS_PAGE = 50;
+let chatsMore = false;
+async function olderChats(row) {
+  if (row.dataset.busy) return;
+  row.dataset.busy = "1";
+  row.querySelector(".m-text").textContent = "Loading...";
+  const last = chatList[chatList.length - 1];
+  try {
+    const more = await api(`/api/chats?before=${encodeURIComponent(last.updated)}`);
+    const have = new Set(chatList.map((c) => c.id));
+    chatList = chatList.concat(more.filter((c) => !have.has(c.id)));
+    chatsMore = more.length >= CHATS_PAGE;
+  } catch (err) {
+    showToast(`Couldn't load older conversations: ${err.message}`);
+  }
+  renderChatsMenu();
+}
 
 function renderChatsMenu() {
   const menu = $("chats-menu");
@@ -4051,6 +4124,11 @@ function renderChatsMenu() {
     del.append(icon(["M5 7h14", "M10 11v6", "M14 11v6", "M7 7l1 12h8l1-12", "M9 7V4h6v3"]));
     row.append(pick, del);
     menu.append(row);
+  }
+  if (chatsMore && chatList.length) {
+    const more = menuRow([el("span", "Show older conversations", "m-text")], { onPick: () => olderChats(more) });
+    more.classList.add("c-more");
+    menu.append(more);
   }
   placeChatsMenu();
 }
@@ -5978,21 +6056,56 @@ async function loadArchive({ more = false } = {}) {
   list.hidden = false;
 }
 
+// A long imported chat comes a page at a time (the server sends 300 messages); Show earlier
+// and Show later fetch the next page on either side.
+function archMsg(c, m) {
+  const d = el("div", null, `am ${m.role === "user" ? "user" : ""}`);
+  d.append(el("div", m.role === "user" ? "You" : m.role === "tool" ? "Tool" : ARCH_NAMES[c.source] || "Assistant", "who"));
+  d.append(m.role === "user" ? el("div", m.text) : renderMarkdown(m.text));
+  return d;
+}
+function archPager(c, id, first, last) {
+  const box = $("archive-msgs");
+  box.querySelectorAll(".am-more").forEach((b) => b.remove());
+  const total = c.total ?? c.items.length;
+  const pageButton = (label, start, before) => {
+    const b = button(label, async () => {
+      b.disabled = true;
+      try {
+        const more = await api(`/api/archive/chat/${encodeURIComponent(id)}?start=${start}`);
+        const items = before ? more.items.filter((m) => m.idx < first) : more.items.filter((m) => m.idx > last);
+        const nodes = items.map((m) => archMsg(c, m));
+        if (before) {
+          const anchor = box.querySelector(".am"), top = anchor ? anchor.getBoundingClientRect().top : 0;
+          box.prepend(...nodes);
+          if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - top);   // stay in place
+        } else box.append(...nodes);
+        if (items.length) {
+          if (before) first = items[0].idx; else last = items[items.length - 1].idx;
+        }
+        archPager(c, id, first, last);
+      } catch (err) { b.disabled = false; showToast(`Couldn't load more: ${err.message}`); }
+    }, "link am-more");
+    return b;
+  };
+  if (first > 0) box.prepend(pageButton("Show earlier messages", Math.max(0, first - 300), true));
+  if (last + 1 < total) box.append(pageButton("Show later messages", last + 1, false));
+}
 async function openArchiveChat(id, hitIdx) {
   try {
-    const c = await api(`/api/archive/chat/${encodeURIComponent(id)}`);
+    const q = Number.isInteger(hitIdx) ? `?around=${hitIdx}` : "";
+    const c = await api(`/api/archive/chat/${encodeURIComponent(id)}${q}`);
     $("archive-chat-title").textContent = c.title;
-    $("archive-chat-meta").textContent = `${ARCH_NAMES[c.source] || c.source} · ${c.items.length} messages${c.created ? ` · started ${since(c.created)}` : ""}`;
+    $("archive-chat-meta").textContent = `${ARCH_NAMES[c.source] || c.source} · ${c.total ?? c.items.length} messages${c.created ? ` · started ${since(c.created)}` : ""}`;
     const box = $("archive-msgs");
     box.replaceChildren();
     let hitEl = null;
     for (const m of c.items) {
-      const d = el("div", null, `am ${m.role === "user" ? "user" : ""}`);
-      d.append(el("div", m.role === "user" ? "You" : m.role === "tool" ? "Tool" : ARCH_NAMES[c.source] || "Assistant", "who"));
-      d.append(m.role === "user" ? el("div", m.text) : renderMarkdown(m.text));
+      const d = archMsg(c, m);
       if (m.idx === hitIdx) { d.classList.add("hit"); hitEl = d; }
       box.append(d);
     }
+    if (c.items.length) archPager(c, id, c.items[0].idx, c.items[c.items.length - 1].idx);
     const fl = $("archive-chat-files");
     fl.replaceChildren(...c.files.map((f) => archItem(f.name, bytesText(f.size), () => openArchiveFile(f.id))));
     $("archive-list").hidden = true;
