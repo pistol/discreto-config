@@ -175,7 +175,8 @@
 .dash-samples-label { font-size: 13px; color: var(--muted); margin-right: 2px; }
 .dash-sample { font-size: 14px; border-radius: 999px; padding: 6px 14px; background: var(--raised); }
 .dash-sample:hover { background: var(--surface); }
-.dash-callout { background: var(--fg); color: var(--canvas); border-radius: 12px; padding: 12px 14px; margin-top: 12px; }
+.dash-callout { background: var(--surface); color: var(--fg); border: 1px solid color-mix(in srgb, var(--link) 45%, var(--line)); border-left: 3px solid var(--link); border-radius: 12px; padding: 12px 14px; margin-top: 12px; }
+.dash-callout * { color: inherit; }
 .dash-callout .dash-callout-title { display: block; margin-bottom: 2px; }
 .dash-callout a { color: inherit; }
 .dash-matrix-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 4px -4px 0; }

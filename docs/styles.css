@@ -1,22 +1,23 @@
 [hidden] { display: none !important; }
-/* Colors follow Tinfoil Chat's design tokens (tinfoilsh/tinfoil-webapp, src/styles/tailwind.css),
-   so Discreto looks like the Tinfoil chat it runs beside. */
+/* One theme throughout: near-black with a green accent in dark mode, and the same green on a
+   light page in light mode. */
 :root {
   color-scheme: light dark;
-  --canvas: hsl(40 20% 97%); --raised: hsl(0 0% 100%); --surface: hsl(180 15.4% 94.9%);
-  --fg: hsl(221 39.3% 11%); --fg2: hsl(221 20% 20%); --muted: hsl(221 14% 34%);
-  --line: hsl(220 13% 91%); --accent: hsl(34.84 55.36% 78.04%); --accent-fg: hsl(193 80.4% 10%);
-  --link: hsl(180 100% 13.3%); --bg: var(--canvas);
-  --ok: #1a7f37; --bad: #b42318; --badge-bg: hsl(214 60% 92%); --badge-fg: hsl(214 60% 35%);
-  --grid: hsl(221 14% 34% / .05); --grid-spot: hsl(221 14% 34% / .08);
+  --canvas: hsl(150 14% 97%); --raised: hsl(0 0% 100%); --surface: hsl(155 14% 93%);
+  --fg: hsl(160 25% 8%); --fg2: hsl(160 12% 18%); --muted: hsl(160 8% 34%);
+  --line: hsl(155 12% 87%); --accent: hsl(158 62% 42%); --accent-fg: hsl(160 40% 5%);
+  --link: hsl(160 84% 24%); --bg: var(--canvas);
+  --ok: #1a7f37; --bad: #b42318; --badge-bg: hsl(158 50% 90%); --badge-fg: hsl(160 70% 22%);
+  --grid: hsl(160 14% 34% / .05); --grid-spot: hsl(160 14% 34% / .08);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: hsl(0 0% 7.1%); --raised: hsl(240 3.4% 11.4%); --surface: hsl(240 2.2% 17.6%);
-    --fg: hsl(0 0% 98%); --fg2: hsl(218 10.6% 85%); --muted: hsl(218 10.6% 72%);
-    --line: hsl(240 3.7% 26%); --link: hsl(257 32% 70%);
-    --ok: #4ac26b; --bad: #f47067; --badge-bg: hsl(214 40% 22%); --badge-fg: hsl(214 80% 80%);
-    --grid: hsl(0 0% 100% / .035); --grid-spot: hsl(0 0% 100% / .055);
+    --canvas: hsl(160 14% 4.5%); --raised: hsl(160 10% 7.5%); --surface: hsl(160 8% 11.5%);
+    --fg: hsl(150 12% 94%); --fg2: hsl(155 7% 80%); --muted: hsl(155 5% 62%);
+    --line: hsl(160 8% 17%); --accent: hsl(158 64% 52%); --accent-fg: hsl(160 40% 5%);
+    --link: hsl(158 64% 54%);
+    --ok: hsl(158 64% 52%); --bad: #f47067; --badge-bg: hsl(158 40% 13%); --badge-fg: hsl(158 64% 64%);
+    --grid: hsl(150 40% 90% / .03); --grid-spot: hsl(150 40% 90% / .05);
   }
 }
 * { box-sizing: border-box; }
@@ -1006,3 +1007,45 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
 .conn-site { display: inline-block; margin: 2px 0 8px; font-size: 14px; color: var(--link); }
 .msg.pending .draft:empty { display: none; }
 .msg.pending .draft { margin: 6px 0; }
+
+/* Voice as a slim bar under the chat: the conversation (what you say, the replies and live
+   cards) shows in the chat itself. The avatar sits in the bar, large until the chat fills. */
+.voice-panel { gap: 6px; padding: 8px 10px; justify-items: stretch; }
+.voice-panel .voice-top { gap: 6px; flex-wrap: nowrap; }
+.voice-panel .voice-top .voice-status { font-size: 14px; font-weight: 600; }
+.voice-panel .voice-talk { flex: none; width: 52px; height: 52px; }
+.voice-panel .voice-talk .ico { width: 24px; height: 24px; }
+.voice-panel .voice-stop { flex: none; }
+.voice-avatar { flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; transition: width 0.25s ease, height 0.25s ease; -webkit-tap-highlight-color: transparent; }
+.voice-avatar canvas { display: block; width: 100%; height: 100%; }
+.voice-panel.big .voice-top { flex-wrap: wrap; justify-content: center; }
+.voice-panel.big .voice-avatar { order: -1; flex-basis: 100%; width: min(56vw, 220px); height: min(56vw, 220px); max-width: min(56vw, 220px); margin: 4px auto 6px; }
+.voice-panel.big .voice-top .voice-status { flex-basis: 100%; text-align: center; white-space: normal; }
+.voice-mute { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--fg2); font: inherit; font-size: 13px; }
+.voice-mute .mute-slash { display: none; }
+.voice-mute.on { border-color: var(--bad); background: var(--bad); color: var(--canvas); font-weight: 600; }
+.voice-mute.on .mute-slash { display: inline; }
+.voice-panel.muted .voice-talk { background: var(--surface); color: var(--fg2); border: 1px solid var(--line); }
+.voice-options { display: grid; gap: 6px; }
+.voice-options[hidden] { display: none; }
+/* Talking to this chat: the words and cards are in the chat, not in the bar. */
+.voice-panel.chatmode .voice-bubble, .voice-panel.chatmode .voice-cards, .voice-panel.chatmode .voice-timing { display: none !important; }
+.msg .voice-cards.in-chat { margin-top: 8px; max-height: none; }
+@media (prefers-reduced-motion: reduce) { .voice-avatar { transition: none; } }
+
+/* The glowing chat box (Settings > Chat box): a soft gradient box over a field of moving dots
+   (glow.js), in the avatar's color, brighter while a voice is heard (--glow-k, 0 to 1). */
+.glow-canvas { position: absolute; left: 0; bottom: 0; z-index: -1; width: 100%; height: 240px; pointer-events: none; }
+.glow-canvas[hidden] { display: none; }
+.glow-box .composer-wrap { isolation: isolate; background: linear-gradient(transparent, color-mix(in srgb, var(--canvas) 55%, transparent) 40%); }
+.glow-box .composer {
+  border-radius: 28px;
+  border-color: hsl(var(--glow-h, 262) 80% 72% / 0.55);
+  background: linear-gradient(120deg,
+    color-mix(in srgb, var(--surface) 58%, hsl(var(--glow-h, 262) 70% 52%)),
+    color-mix(in srgb, var(--surface) 58%, hsl(calc(var(--glow-h, 262) + 45) 70% 56%)));
+  box-shadow: 0 0 calc(18px + 26px * var(--glow-k, 0)) hsl(var(--glow-h, 262) 90% 62% / calc(0.22 + 0.45 * var(--glow-k, 0)));
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.glow-box .composer textarea::placeholder { color: color-mix(in srgb, var(--fg) 70%, transparent); }

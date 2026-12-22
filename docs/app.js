@@ -18,15 +18,16 @@ import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
 import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
-import { createVoice, timingLine, transcript } from "./voice.js?v=13";
+import { createVoice, timingLine, transcript } from "./voice.js?v=14";
 import { createCards } from "./genui.js?v=2";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
 import { createMeter, createBubble } from "./voiceviz.js?v=1";
+import { createGlow } from "./glow.js?v=1";
 import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.143";
+const PAGE_VERSION = "0.0.144";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -2297,6 +2298,17 @@ async function loadSettings() {
   cardsBox.append(cardsOn, " Live cards in voice");
   body.append(section("Labs", cardsBox, el("p", "While you talk, Discreto can show a small card: choices to tap, a few numbers, steps or a quick chart. "
     + "It's drawn by this page from a fixed set of parts, never code from the model, and a tap only says words for you. Made by the same private models as the voice.", "meta")));
+  const glowBox = el("label", null, "voice-opt");
+  const glowOn = el("input");
+  glowOn.type = "checkbox";
+  glowOn.checked = glowWanted();
+  glowOn.addEventListener("change", () => {
+    localStorage.setItem(GLOW_KEY, glowOn.checked ? "1" : "0");
+    paintGlow();
+  });
+  glowBox.append(glowOn, " Glowing chat box");
+  body.append(section("Chat box", glowBox, el("p", "A softly glowing chat box over a moving field of dots, in your avatar's color. While you talk it brightens with your voice and Discreto's. "
+    + "Drawn on this device; nothing is sent anywhere.", "meta")));
   body.append(section("Avatar", el("p", "Drawn on this device and kept in this browser. Nothing is sent anywhere.", "meta"), avatarSettings()));
   if (owner) {
     const feedBox = await feedSettings();
@@ -3260,9 +3272,11 @@ async function copyChat() {
   showToast((await copyText(text)) ? "Copied the conversation." : "Couldn't copy here.");
 }
 
-function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true, files = null, promptFiles = null, later = null } = {}) {
-  const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}`);
+function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true, files = null, promptFiles = null, later = null, bg = "" } = {}) {
+  const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}${bg ? " bg-done" : ""}`);
   div.copyText = text;
+  // An answer that finished in the background: says which job, since it lands later on.
+  if (who === "assistant" && bg) div.append(el("div", `From the background: ${bg}`, "bg-note"));
   const thoughtFor = usage?.ms ? `Thought for ${Math.max(1, Math.round(usage.ms / 1000))}s` : "Thought process";
   if (who === "assistant" && trace?.length) {
     div.append(stepsBlock(trace, { ms: usage?.wall_ms || usage?.ms || 0 }).node);
@@ -3348,6 +3362,7 @@ const STEP_TOOLS = {
   "memory.write": ["Remembered something", "Remember something", "Remembering something"],
   "archive.search": ["Searched your imported chats", "Search imported chats", "Searching imported chats"],
   "web.search": ["Searched the web", "Search the web", "Searching the web"],
+  "chat.background": ["Started a background job", "Start a background job", "Starting a background job"],
 };
 
 // A mailbox that isn't Gmail has folders, not labels: name the steps for it.
@@ -3553,11 +3568,15 @@ function syncEmpty() {
 
 // The live steps block shows the timer now, so this only marks that a turn runs. Send stays
 // open: a message sent meanwhile waits in the queue and goes out when the reply finishes.
-function setThinking(on) {
+function setThinking(on, reset = false) {
   $("thinking").hidden = true;
+  busyTurns = reset ? 0 : Math.max(0, busyTurns + (on ? 1 : -1));
+  on = busyTurns > 0;
   turnBusy = on;
   if (typeof paintAvatarMood === "function") paintAvatarMood();   // tests load this alone
-  const label = on ? "Queue (sends when this reply finishes)" : "Send";
+  let along = false;
+  try { along = on && canAlongside(); } catch { /* still loading */ }
+  const label = !on ? "Send" : along ? "Send (the reply being written carries on in the background)" : "Queue (sends when this reply finishes)";
   $("chat-send").title = label;
   $("chat-send").setAttribute("aria-label", label);
   rainAnimate(on);
@@ -3567,8 +3586,86 @@ function setThinking(on) {
 // Messages sent while a reply runs wait here, oldest first, and go out one at a time, each
 // when the reply before it finishes. A switch to another conversation drops them (clearChat).
 let turnBusy = false;
+let busyTurns = 0;   // replies this page is waiting on: one, or more once some went to the background
 let sendQueue = [];
 let holdQueue = false; // agents paused: wait for the next message they send, not one failure each
+
+// A message sent while a reply is still being written goes now, in a saved conversation: the
+// reply being written carries on in the background and lands below when it's done. Incognito
+// and a conversation not saved yet still queue it.
+const ALONGSIDE_MAX = 4;
+function canAlongside() {
+  return !incognito && !holdQueue && Boolean(chatId || pendingTurn?.chat) && busyTurns < ALONGSIDE_MAX;
+}
+
+// The replies still on the page that are now finishing in the background.
+function markBackground() {
+  for (const m of $("messages").querySelectorAll(".msg.pending:not(.bg)")) {
+    m.classList.add("bg");
+    m.prepend(el("div", "Still working on this in the background. The answer shows up below when it's ready.", "bg-note"));
+  }
+}
+
+// Background jobs a reply started (and ones still running when a conversation is opened): each
+// shows as a live row at the end, and its answer is added when it's done.
+const jobsShown = new Map();
+function followJob(cid, job) {
+  if (!job?.turn || jobsShown.has(job.turn) || cid !== chatId) return;
+  const gen = chatGen;
+  const node = el("div", null, "msg assistant pending bg");
+  const steps = stepsBlock([], { live: true });
+  const draft = draftBox();
+  node.append(el("div", `Working in the background: ${job.title || "a job"}`, "bg-note"), steps.node, draft.node, stopButton(job.turn));
+  $("messages").append(node);
+  jobsShown.set(job.turn, node);
+  if (nearEnd()) scrollToEnd();
+  (async () => {
+    let have = [], live = null, misses = 0;
+    // About half an hour of looking; hidden or offline, it waits without counting.
+    for (let i = 0; i < 1200; i++) {
+      await pause(1500);
+      if (gen !== chatGen) break;
+      if (!pageVisible() || !navigator.onLine) { i--; continue; }
+      try {
+        const r = await liveSteps(job.turn, have);
+        live = r.live;
+        misses = 0;
+        if (r.list.length > have.length) { have = r.list; steps.add(have); }
+        steps.status(live.status, live.now);
+        draft.show(live.draft);
+      } catch (err) {
+        if (!err.cutOff || ++misses > 120) break;
+        continue;
+      }
+      if (!live.running) break;
+    }
+    steps.stop();
+    if (jobsShown.get(job.turn) === node) jobsShown.delete(job.turn);
+    node.remove();
+    if (gen === chatGen && chatId === cid && live && !live.running) await showJobResult(cid, job);
+  })();
+}
+
+async function showJobResult(cid, job) {
+  let chat;
+  try { chat = await api(`/api/chats/${encodeURIComponent(cid)}`); } catch { return; }
+  if (chatId !== cid) return;
+  const msg = [...(chat.messages || [])].reverse().find((m) => m.who === "assistant" && m.bg === job.title);
+  if (!msg) return;
+  const follow = nearEnd();
+  addMessage("assistant", msg.text || "", { cls: msg.cls || "", bg: job.title, usage: msg.usage ? summarizeUsage({ usage: msg.usage, cost_usd: msg.cost_usd }) : null,
+    trace: msg.trace || null, approvals: msg.approvals || 0, ts: msg.ts, scroll: follow });
+  if (msg.approvals) refreshBadges();
+  announceJob(`From the background. ${msg.text}`, 0);
+}
+
+// In a voice conversation in this chat, a background answer is read out once nothing else is
+// going on (not while you talk or a reply plays).
+function announceJob(text, tries) {
+  if (!text || !voice || $("voice-panel").hidden || !voiceChatMode()) return;
+  if (voice.announce(text)) return;
+  if (tries < 40) setTimeout(() => announceJob(text, tries + 1), 3000);
+}
 
 function queueMessage(message, files, opts = {}) {
   sendQueue.push({ message, files, ...(opts.spoken ? { spoken: true } : {}) });
@@ -3697,6 +3794,9 @@ function followTurn(turn, steps, draft = null) {
         const { list, live } = await liveSteps(turn, have);
         if (stop) break;
         steps.status(live.status, live.now);
+        // A new conversation's id, known before its first reply: a message sent meanwhile can go
+        // alongside in it.
+        if (live.chat && !chatId && pendingTurn?.turn === turn && !pendingTurn.chat) { pendingTurn.chat = live.chat; }
         const follow = nearEnd();
         const writing = draft ? draft.show(live.draft) : false;
         quiet = list.length > have.length || writing ? 0 : quiet + 1;
@@ -3754,7 +3854,10 @@ function incogHistory(sent) {
   });
 }
 
-async function sendChat(message, files = takeAttachments(), { spoken = false } = {}) {
+async function sendChat(message, files = takeAttachments(), { spoken = false, alongside = false } = {}) {
+  // Sent over a reply still being written: that one carries on in the background.
+  const over = alongside && turnBusy && !incognito ? chatId || pendingTurn?.chat || null : null;
+  if (over) markBackground();
   addMessage("user", message, { files });
   const sent = files.map(({ name, type, data }) => ({ name, type, data }));
   paintPersona(); // picked before the first message, fixed after it
@@ -3763,7 +3866,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
   const gen = chatGen;
   const turn = newTurnId();
   const incog = incognito;
-  pendingTurn = incog ? null : { turn, prompt: message, ...(chatId ? {} : { pick }) };
+  pendingTurn = incog ? null : { turn, prompt: message, ...(over && !chatId ? { chat: over } : {}), ...(chatId || over ? {} : { pick }) };
   saveChat();
   const pendingMsg = el("div", null, "msg assistant pending");
   const steps = stepsBlock([], { live: true });
@@ -3776,7 +3879,8 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
   try {
     const body = incog
       ? { message, incognito: true, history: incogHistory(sent), model, effort, turn, persona: personaId, ...styleBody(), attachments: sent, ...(spoken ? { spoken } : {}) }
-      : { message, ...(spoken ? { spoken } : {}), chat_id: chatId, about: chatId ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, ...styleBody(), attachments: sent };
+      : { message, ...(spoken ? { spoken } : {}), chat_id: chatId || over, about: chatId || over ? null : chatAbout?.id || null, model, effort, turn, persona: personaId, ...styleBody(), attachments: sent,
+          ...(over ? { alongside: true } : {}) };
     const out = await api("/api/chat", { method: "POST", body });
     unfollow();
     pendingMsg.remove();
@@ -3789,14 +3893,17 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
       chatTitle = out.title || chatTitle;
     }
     chatAbout = null;
-    pendingTurn = null;
+    if (pendingTurn?.turn === turn) pendingTurn = null;   // a later message may be the one followed now
     holdQueue = false;   // a reply came back, so messages held behind a pause can go
     saveChat();
     showChatHead();
     const n = (out.pending_approvals || []).length;
     noteSpeed(out.usage, turn);
+    const done = pendingMsg.classList.contains("bg") || out.background_done;
     addMessage("assistant", out.reply || "(no reply)", { approvals: n, usage: summarizeUsage(out),
-      thinking: out.thinking || "", trace: out.trace || null, prompt: message, promptFiles: files });
+      thinking: out.thinking || "", trace: out.trace || null, prompt: message, promptFiles: files,
+      ...(done ? { bg: message.length > 80 ? message.slice(0, 77) + "..." : message } : {}) });
+    for (const job of out.background || []) followJob(chatId, job);
     setContext(out.usage);
     if (n) refreshBadges();
     loadDecisions();
@@ -3813,7 +3920,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
     }
     if (err.cutOff) { resumed = true; resumeTurn(chatId, turn, message); return; }
     if (err.chatId && !chatId) { chatId = err.chatId; rememberPick(chatId); showChatHead(); }
-    pendingTurn = null;
+    if (pendingTurn?.turn === turn) pendingTurn = null;
     saveChat();
     if (err.status === 409 && /paused/.test(err.message)) {
       paintPause(true);
@@ -3836,6 +3943,7 @@ async function sendChat(message, files = takeAttachments(), { spoken = false } =
 function showChatHead() {
   paintPersona();
   avatarView?.setLook(effectiveLook(avatarLook, styleId));
+  early(() => paintGlow(), null);   // the glowing box follows the avatar's color
   const head = $("chat-head");
   head.replaceChildren();
   head.classList.toggle("incog", incognito);
@@ -3941,7 +4049,8 @@ function clearChat() {
   sendQueue = [];
   holdQueue = false;
   paintQueue();
-  setThinking(false);
+  jobsShown.clear();   // their rows went with the messages; a reopened conversation follows them again
+  setThinking(false, true);
   syncEmpty();
 }
 
@@ -4186,7 +4295,8 @@ async function openChat(id) {
   currentAbout = chat.about || null;
   chatTitle = chat.title;
   // This page was waiting on a reply here (saved across a reload) that is no longer running.
-  const lostTurn = id === prevChat && !chat.running_turn && pendingTurn?.turn;
+  const jobs = Array.isArray(chat.background) ? chat.background : [];
+  const lostTurn = id === prevChat && !chat.running_turn && pendingTurn?.turn && !jobs.some((j) => j.turn === pendingTurn.turn);
   if (!chat.running_turn) pendingTurn = null;
   saveChat();
   // The same conversation opened again: its queue stays its queue, not "wasn't sent".
@@ -4208,13 +4318,14 @@ async function openChat(id) {
     } : null;
     addMessage(m.who, m.text, { ts: m.ts, cls: m.cls || "", approvals: 0, usage, thinking: m.thinking || "",
       trace: m.trace || null, prompt: m.who === "assistant" ? asked : "", scroll: false,
-      files: Array.isArray(m.files) ? m.files : null, later });
+      files: Array.isArray(m.files) ? m.files : null, later, bg: m.who === "assistant" && m.bg ? String(m.bg) : "" });
     if (m.who === "assistant" && m.usage) setContext(m.usage);
   }
   scrollToEnd(); // once, not per message: each scroll forces a layout
   $("chat-input").placeholder = currentAbout ? "Ask about this, or ask for a change" : "Ask anything privately...";
   showChatHead();
   loadDecisions();
+  for (const job of jobs) followJob(chat.id, job);
   if (chat.running_turn) resumeTurn(chat.id, chat.running_turn, asked);
   else if (lostTurn && (chat.messages || []).at(-1)?.who === "user") {
     // A restart ended it before it answered: the question is saved, so offer to send it again.
@@ -4593,7 +4704,15 @@ $("chat-form").addEventListener("submit", async (e) => {
   input.value = "";
   autoGrow();
   const files = takeAttachments();
-  if (turnBusy) { queueMessage(message, files); return; }
+  // Voice open and muted, in this chat: what you type is answered out loud.
+  if (voice && !$("voice-panel").hidden && voiceChatMode() && voice.muted && message && !files.length && message.length <= 1000) {
+    if (voice.say(message)) return;
+  }
+  if (turnBusy) {
+    if (canAlongside()) { sendChat(message, files, { alongside: true }); return; }
+    queueMessage(message, files);
+    return;
+  }
   holdQueue = false;
   if (sendQueue.length) { queueMessage(message, files); sendNext(); return; } // held ones go first
   sendChat(message, files);
@@ -4609,6 +4728,19 @@ const VOICE_CONVO_KEY = "discreto.voiceConversation";
 const VOICE_CARDS_KEY = "discreto.voiceCards";
 const voiceCardsOn = () => localStorage.getItem(VOICE_CARDS_KEY) === "1";
 let voiceCardView = null;
+// Talking to this chat: a reply's live card goes in the chat, under that reply.
+let chatCardView = null;
+function chatCards() {
+  if (!chatCardView) {
+    const msg = [...$("messages").querySelectorAll(".msg.assistant:not(.pending)")].at(-1);
+    if (!msg) return voiceCards();
+    const box = el("div", null, "voice-cards in-chat");
+    box.hidden = true;
+    msg.append(box);
+    chatCardView = createCards(box, { onAction: (words) => voice?.say(words) });
+  }
+  return chatCardView;
+}
 function voiceCards() {
   voiceCardView ||= createCards($("voice-cards"), { onAction: (words) => voice?.say(words) });
   return voiceCardView;
@@ -4717,6 +4849,7 @@ async function voiceSend(body, signal, path = "/api/voice/turn") {
 // Be the chat: the words go into the open chat as a message, through its own model (with mail
 // and memory), and the reply is spoken. A reply still on its way there comes first.
 async function voiceAskChat(text) {
+  if (turnBusy && canAlongside()) return sendChat(text, [], { spoken: true, alongside: true });
   if (turnBusy) {
     // Said over a reply still on its way: kept, and sent into the chat after it.
     queueMessage(text, [], { spoken: true });
@@ -4730,6 +4863,7 @@ function voiceChatMode() { return $("voice-chatmode").checked; }
 
 function paintVoiceModes() {
   const chat = voiceChatMode();
+  $("voice-panel").classList.toggle("chatmode", chat);
   $("voice-chat-pick").hidden = chat;   // the chat's own model answers
   $("voice-tochat").hidden = chat || !(voice?.log.length);
   $("voice-note").textContent = chat
@@ -4744,12 +4878,26 @@ function voiceWords(state) {
     speaking: barge ? "Speaking. Press or talk to cut in." : "Speaking. Press to cut in." }[state] || "";
 }
 
+// Mute: the microphone is off, replies are still spoken (what you type here is answered aloud).
+function paintMute(on = Boolean(voice?.muted)) {
+  const b = $("voice-mute");
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  b.querySelector(".voice-mute-t").textContent = on ? "Muted" : "Mute";
+  b.title = on ? "Your microphone is off. Tap to turn it on." : "Turn your microphone off; replies still play";
+  $("voice-panel").classList.toggle("muted", on);
+}
+$("voice-mute").addEventListener("click", () => { if (voice) voice.setMuted(!voice.muted); });
+
 function voiceState(state) {
   $("voice-panel").dataset.state = state;
+  if (state === "sending" || state === "listening") chatCardView = null;   // the next reply gets its own card
   paintAvatarMood();
   bubbleView?.wake();
   $("voice-stop").hidden = !(state === "speaking" || state === "sending" || state === "listening");
-  $("voice-status").textContent = voiceWords(state);
+  const muted = Boolean(early(() => voice?.muted, false));
+  $("voice-status").textContent = muted && state !== "speaking" && state !== "sending" && state !== "off"
+    ? "Muted. Replies still play; type to talk." : voiceWords(state);
   $("voice-talk").setAttribute("aria-label", state === "listening" ? "Send" : state === "speaking" ? "Interrupt and talk" : voiceWords("ready"));
 }
 
@@ -4777,11 +4925,17 @@ async function openVoice() {
       speak: (body, signal) => voiceSend(body, signal, "/api/voice/say"),
       onIdle: () => showToast("I stopped listening. Tap the mic to go on."),
       cards: voiceCardsOn,
-      onUi: (part) => voiceCards().apply(part),
+      onUi: (part) => { const near = nearEnd(); (voiceChatMode() ? chatCards() : voiceCards()).apply(part); if (near && voiceChatMode()) scrollToEnd(); },
+      onMuted: paintMute,
+      onLater: (asking) => {
+        showToast("Still working on that. I'll read the answer out when it's ready.");
+        asking.then((reply) => { if (reply) announceJob(reply, 0); }).catch(() => {});
+      },
     });
   }
   $("voice-panel").hidden = false;
   $("voice-btn").classList.add("on");
+  voiceAvatarOpen();
   voiceState("off");
   paintVoiceModes();
   try {
@@ -4802,6 +4956,9 @@ async function openVoice() {
 
 function closeVoice() {
   voice?.close();
+  paintMute(false);
+  voiceGrowWatch?.disconnect();
+  chatCardView = null;
   voice?.clearHistory();
   $("voice-panel").hidden = true;
   $("voice-btn").classList.remove("on");
@@ -4896,7 +5053,36 @@ function avatarMood() {
   return "idle";
 }
 
-function paintAvatarMood() { avatarView?.setState(avatarMood()); }
+function paintAvatarMood() { const m = avatarMood(); avatarView?.setState(m); early(() => voiceAvatarView, null)?.setState(m); }
+
+// The avatar in the voice bar: large while the chat has little in it, so it's what you look at
+// while you talk; it shrinks once the conversation fills the chat. A tap switches the size.
+let voiceAvatarView = null, voiceBig = false, voiceBigPinned = false, voiceGrowWatch = null;
+function paintVoiceAvatar() {
+  const on = avatarLook.on;
+  $("voice-avatar").hidden = !on;
+  if (on && !voiceAvatarView) voiceAvatarView = createAvatar($("voice-avatar-canvas"), { look: effectiveLook(avatarLook, early(() => styleId, "chief")), getLevels: voiceLevels });
+  if (!on && voiceAvatarView) { voiceAvatarView.destroy(); voiceAvatarView = null; }
+  voiceAvatarView?.setLook(effectiveLook(avatarLook, early(() => styleId, "chief")));
+  $("voice-panel").classList.toggle("big", on && voiceBig);
+  voiceAvatarView?.redraw();
+}
+function voiceAvatarOpen() {
+  voiceBigPinned = false;
+  voiceBig = $("messages").children.length < 2;
+  paintVoiceAvatar();
+  voiceGrowWatch?.disconnect();
+  voiceGrowWatch = new MutationObserver(() => {
+    if (voiceBig && !voiceBigPinned && $("messages").children.length >= 2) { voiceBig = false; paintVoiceAvatar(); }
+  });
+  voiceGrowWatch.observe($("messages"), { childList: true });
+}
+$("voice-avatar").addEventListener("click", () => { voiceBig = !voiceBig; voiceBigPinned = true; paintVoiceAvatar(); });
+$("voice-more").addEventListener("click", () => {
+  const box = $("voice-options");
+  box.hidden = !box.hidden;
+  $("voice-more").setAttribute("aria-expanded", String(!box.hidden));
+});
 
 function paintAvatar() {
   const dock = $("avatar-dock");
@@ -4904,6 +5090,7 @@ function paintAvatar() {
   if (avatarLook.on && !avatarView) avatarView = createAvatar($("avatar-canvas"), { look: effectiveLook(avatarLook, early(() => styleId, "chief")), getLevels: voiceLevels });
   if (!avatarLook.on && avatarView) { avatarView.destroy(); avatarView = null; }
   avatarView?.setLook(effectiveLook(avatarLook, early(() => styleId, "chief")));
+  if (early(() => voiceAvatarView, null) || !$("voice-panel").hidden) paintVoiceAvatar();
   paintAvatarMood();
   $("voice-panel").classList.toggle("viz-on", avatarLook.bubble);
   $("voice-bubble-canvas").hidden = !avatarLook.bubble;
@@ -4917,9 +5104,32 @@ function paintAvatar() {
   if (!avatarLook.bubble && bubbleView) { bubbleView.destroy(); bubbleView = null; }
 }
 
+// The glowing chat box (Settings > Chat box), on this device only.
+const GLOW_KEY = "discreto.glowBox";
+const glowWanted = () => localStorage.getItem(GLOW_KEY) === "1";
+let glowView = null;
+function paintGlow() {
+  const on = glowWanted();
+  document.body.classList.toggle("glow-box", on);
+  const hue = effectiveLook(avatarLook, early(() => styleId, "chief")).hue;
+  document.body.style.setProperty("--glow-h", String(hue));
+  $("glow-canvas").hidden = !on;
+  if (on && !glowView) {
+    glowView = createGlow($("glow-canvas"), {
+      getLevels: voiceLevels,
+      getHue: () => effectiveLook(avatarLook, early(() => styleId, "chief")).hue,
+      isBusy: () => early(() => turnBusy, false) || ["listening", "speaking", "sending"].includes(early(() => voice?.state, "off")),
+      onLevel: (k) => document.body.style.setProperty("--glow-k", k.toFixed(2)),
+    });
+  }
+  if (!on && glowView) { glowView.destroy(); glowView = null; document.body.style.removeProperty("--glow-k"); }
+}
+paintGlow();
+
 function setAvatar(change) {
   avatarLook = saveAvatar({ ...avatarLook, ...change });
   paintAvatar();
+  paintGlow();
   return avatarLook;
 }
 

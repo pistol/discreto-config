@@ -125,6 +125,10 @@ export function historyAfter(history, heard, said) {
   return out.slice(-HISTORY_TURNS * 2);
 }
 
+// How long a spoken question waits on the chat before the conversation moves on without it.
+export const LONG_CHAT_MS = 15000;
+const LATER = Symbol("later");
+
 // ---- The voice session ----
 
 // send(body, signal) -> Response. Callbacks: onState(state), onHeard(text), onSay(text),
@@ -144,7 +148,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   onDone = () => {}, onError = () => {}, bargeIn = () => true, picks = () => null,
   onFirstSound = () => {}, conversation = () => false, useChat = () => false,
   hear = null, askChat = null, speak = null, onIdle = () => {}, deviceVoice = () => null,
-  cards = () => false, onUi = () => {} } = {}) {
+  cards = () => false, onUi = () => {}, onMuted = () => {}, onLater = () => {} } = {}) {
   let ctx = null, stream = null, src = null, proc = null, sink = null;
   // Two listening taps for the speech bubble: the mic, and the spoken reply on its way out.
   let micTap = null, outBus = null, outTap = null;
@@ -159,6 +163,9 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   // Napping: the mic is closed (and with it the phone's mic indicator) after a quiet spell in
   // "ready"; the next press opens it again.
   let napping = false, napTimer = null, waking = null, synthPoll = null;
+  // Muted: the microphone is closed and nothing listens, but replies are still spoken (to
+  // typed messages, and background answers). A press on the mic unmutes.
+  let muted = false;
 
   const set = (s) => {
     if (state === s) return;
@@ -179,6 +186,10 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
 
   // Open the mic again after a nap. Resolves once it listens.
   function wake() {
+    if (muted) {
+      // Replies still play: the audio wakes, the microphone stays closed.
+      return ctx && ctx.state !== "running" ? ctx.resume().catch(() => {}) : Promise.resolve();
+    }
     if (!napping) return Promise.resolve();
     if (waking) return waking;
     const mine = ctx;
@@ -291,6 +302,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     synthPoll = null;
     napping = false;
     waking = null;
+    muted = false;
     try { src?.disconnect(); proc?.disconnect(); sink?.disconnect(); micTap?.disconnect(); outBus?.disconnect(); outTap?.disconnect(); } catch { /* already gone */ }
     stream?.getTracks().forEach((t) => t.stop());
     // Let the closing sound finish before the audio stops.
@@ -303,7 +315,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   }
 
   function onFrame(data) {
-    if (!ctx) return;
+    if (!ctx || muted) return;
     const frame = Float32Array.from(data);
     const ms = (frame.length / ctx.sampleRate) * 1000;
     const level = rms(frame);
@@ -331,6 +343,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
 
   function startRecording({ handsFree = false, spoke = false, withPreroll = false, auto = false } = {}) {
     clearTimeout(relistenTimer);
+    if (muted) { rec = null; return; }
     gate.reset();
     if (spoke) gate.talking = true;
     const r = rec = { frames: withPreroll ? [...preroll] : [], started: performance.now(), handsFree, spoke, auto };
@@ -368,6 +381,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   // talk; a quick tap listens until you pause.
   function press() {
     if (!ctx || state === "off") return;   // still opening (the microphone prompt is up)
+    if (muted) { setMuted(false, true); return; }   // the mic button unmutes and listens
     if (napping) {
       // The mic was closed: open it and listen until a pause, as after a tap.
       wake().then(() => { if (ctx && !rec && !turn) startRecording({ handsFree: true }); })
@@ -390,6 +404,31 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     clearTimeout(stopTimer);
     const r = rec;
     stopTimer = setTimeout(() => { if (rec === r) finishRecording(); }, 150);
+  }
+
+  // Mute closes the microphone (the phone's mic light goes off) and stops any listening; replies
+  // still play. Unmute opens it again and, in a conversation, listens.
+  function setMuted(on, listenNow = false) {
+    on = Boolean(on);
+    if (muted === on) return;
+    muted = on;
+    if (on) {
+      clearTimeout(relistenTimer);
+      clearTimeout(listenTimer);
+      if (rec) { rec = null; if (state === "listening") set("ready"); }
+      if (ctx && !napping) {
+        try { src?.disconnect(); } catch { /* gone */ }
+        stream?.getTracks().forEach((t) => t.stop());
+        stream = src = null;
+        napping = true;
+      }
+    }
+    onMuted(on);
+    onState(state);   // the panel says muted or not
+    if (!on && ctx && !turn && state === "ready" && (listenNow || conversation())) {
+      wake().then(() => { if (ctx && !muted && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: !listenNow }); })
+        .catch((err) => { if (!err?.closed) onError(err?.message || "Couldn't open the microphone."); });
+    }
   }
 
   // Stop speaking and cancel the reply in flight, now.
@@ -516,7 +555,15 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
   }
 
   // Be the chat: the words go in as a chat message, and its reply is spoken.
-  async function chatTurn(t, audio, models, words = null) {
+  async function chatTurn(t, audio, models, words = null, reply0 = null) {
+    if (reply0 != null) {
+      // An answer that came by itself (a background job finished): spoken, nothing heard.
+      t.announce = true;
+      t.watch(true);
+      const body = models ? { text: reply0, models } : { text: reply0 };
+      if (cards()) body.ui = true;
+      return { res: await speak(body, t.abort.signal) };
+    }
     const h = words != null ? { heard: words, stt_ms: 0, models: null }
       : await hear(models ? { audio, models } : { audio }, t.abort.signal);
     if (t.cancelled) return null;
@@ -526,8 +573,14 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     onHeard(t.heard, t.models);
     const asked = performance.now();
     t.watch(false);
-    const reply = await askChat(t.heard);
-    if (t.cancelled) return null;
+    // A reply that takes a while doesn't hold the conversation: after LONG_CHAT_MS it goes on
+    // in the background (onLater reads it out when it comes) and this listens again.
+    const asking = Promise.resolve(askChat(t.heard));
+    let later = null;
+    const reply = await Promise.race([asking, new Promise((r) => { later = setTimeout(() => r(LATER), LONG_CHAT_MS); })]);
+    clearTimeout(later);
+    if (t.cancelled) { if (reply === LATER) onLater(asking, t.heard); return null; }
+    if (reply === LATER) { onLater(asking, t.heard); return { quiet: true, told: true, relisten: true }; }
     // No reply: the chat said why itself (busy, failed, cut off), so this says nothing more.
     if (!reply) return { quiet: true, told: true };
     t.watch(true);
@@ -537,7 +590,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     return { res: await speak(body, t.abort.signal) };
   }
 
-  async function runTurn(audio, stoppedAt = performance.now(), words = null) {
+  async function runTurn(audio, stoppedAt = performance.now(), words = null, reply0 = null) {
     const t = { abort: new AbortController(), reader: null, said: [], heard: "", ended: false, text: "", timing: null,
       stoppedAt, firstSound: null, models: null };
     turn = t;
@@ -564,10 +617,11 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     try {
       const models = picks();
       if (chat) {
-        const out = await chatTurn(t, audio, models, words);
+        const out = await chatTurn(t, audio, models, words, reply0);
         if (!out) return;
         if (out.quiet) {
           turn = null; set("ready");
+          if (out.relisten && conversation()) { startRecording({ handsFree: true, auto: true }); return; }
           if (out.told) return;
           if (conversation()) startRecording({ handsFree: true, auto: true });
           else onError("I didn't catch that.");
@@ -632,7 +686,7 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
     if (t.cancelled) return;
     t.ended = true;
     if (t.error) onError(t.error);
-    const quiet = !t.heard && !t.error;
+    const quiet = !t.heard && !t.error && !t.announce;
     if (quiet && !conversation()) onError("I didn't catch that.");
     maybeDone();
     if (quiet && conversation() && ctx && state === "ready" && !rec && !turn) startRecording({ handsFree: true, auto: true });
@@ -665,6 +719,19 @@ export function createVoice({ send, onState = () => {}, onHeard = () => {}, onSa
       return true;
     },
     get log() { return log; },
+    get muted() { return muted; },
+    setMuted(on) { setMuted(on); },
+    // Speak an answer that arrived by itself (a background job), when nothing else is going
+    // on: not while you're talking or a reply plays. False: not now, try again later.
+    announce(text) {
+      const w = String(text || "").trim();
+      if (!ctx || !w || turn || rec?.spoke || state === "speaking" || state === "sending" || !(useChat() && speak)) return false;
+      if (rec) { rec = null; set("ready"); }
+      clearTimeout(relistenTimer);
+      const go = () => { if (ctx && !turn && !rec?.spoke) runTurn(null, performance.now(), null, w); };
+      if (napping || ctx.state !== "running") wake().then(go).catch(() => {}); else go();
+      return true;
+    },
     clearHistory() { history = []; log = []; },
   };
 }
