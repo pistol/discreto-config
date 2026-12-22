@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.144";
+const PAGE_VERSION = "0.0.145";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -3272,6 +3272,18 @@ async function copyChat() {
   showToast((await copyText(text)) ? "Copied the conversation." : "Couldn't copy here.");
 }
 
+// A spoken reply ends with a "Details" part (read in the chat, not aloud): it's folded under a
+// toggle, so the short answer and its card come first.
+function foldDetails(md) {
+  const kids = [...md.children];
+  const at = kids.findIndex((n) => /^details:?$/i.test((n.textContent || "").trim()) && n.children.length <= 1);
+  if (at < 1) return md;
+  const box = el("details", null, "reply-details");
+  box.append(el("summary", "Details"), ...kids.slice(at + 1));
+  kids[at].replaceWith(box);
+  return md;
+}
+
 function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0, usage = null, thinking = "", trace = null, prompt = "", scroll = true, files = null, promptFiles = null, later = null, bg = "" } = {}) {
   const div = el("div", null, `msg ${who}${cls ? " " + cls : ""}${bg ? " bg-done" : ""}`);
   div.copyText = text;
@@ -3301,7 +3313,11 @@ function addMessage(who, text, { ts = Date.now() / 1000, cls = "", approvals = 0
     div.append(d);
   }
   if (who !== "assistant" && files?.length) div.append(fileChips(files));
-  if (who === "assistant" || text) div.append(who === "assistant" ? renderMarkdown(text) : el("span", text, "bubble"));
+  if (who === "assistant" || text) {
+    const body = who === "assistant" ? foldDetails(renderMarkdown(text)) : el("span", text, "bubble");
+    div.mdNode = body;
+    div.append(body);
+  }
   // A model with a caveat says so under every reply it wrote, not just in the menu.
   for (const c of usage?.caveats || []) div.append(el("div", c, "caveat"));
   if (approvals) div.append(button(`Open Approvals (${approvals} waiting)`, () => showTab("approvals"), "link"));
@@ -3656,7 +3672,7 @@ async function showJobResult(cid, job) {
   addMessage("assistant", msg.text || "", { cls: msg.cls || "", bg: job.title, usage: msg.usage ? summarizeUsage({ usage: msg.usage, cost_usd: msg.cost_usd }) : null,
     trace: msg.trace || null, approvals: msg.approvals || 0, ts: msg.ts, scroll: follow });
   if (msg.approvals) refreshBadges();
-  announceJob(`From the background. ${msg.text}`, 0);
+  announceJob(`On ${job.title}: ${msg.text}`, 0);
 }
 
 // In a voice conversation in this chat, a background answer is read out once nothing else is
@@ -4736,7 +4752,8 @@ function chatCards() {
     if (!msg) return voiceCards();
     const box = el("div", null, "voice-cards in-chat");
     box.hidden = true;
-    msg.append(box);
+    // The card goes first, above the reply's words.
+    if (msg.mdNode?.parentNode === msg) msg.insertBefore(box, msg.mdNode); else msg.append(box);
     chatCardView = createCards(box, { onAction: (words) => voice?.say(words) });
   }
   return chatCardView;

@@ -1049,3 +1049,30 @@ a.button { display: inline-block; text-decoration: none; color: inherit; border:
   -webkit-backdrop-filter: blur(6px);
 }
 .glow-box .composer textarea::placeholder { color: color-mix(in srgb, var(--fg) 70%, transparent); }
+
+/* Nothing in the voice bar or a reply's card may widen the page on a phone. */
+.voice-panel { grid-template-columns: minmax(0, 1fr); max-width: 100%; }
+.voice-panel > * { min-width: 0; max-width: 100%; }
+.voice-panel .voice-top { min-width: 0; gap: 4px; }
+.voice-panel .voice-top .voice-status { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-panel .voice-top > button { flex: none; }
+.voice-panel .voice-talk { width: 46px; height: 46px; }
+.voice-panel .voice-avatar:not(:only-child) { width: 40px; height: 40px; }
+.voice-panel.big .voice-avatar { width: min(56vw, 220px); height: min(56vw, 220px); }
+.voice-modes, .voice-models { flex-wrap: wrap; min-width: 0; }
+.voice-modes .voice-opt { white-space: nowrap; }
+.voice-models label { min-width: 0; max-width: 100%; }
+.voice-models select { min-width: 0; max-width: 100%; }
+.voice-models input[type="range"] { min-width: 0; width: 7em; }
+@media (max-width: 480px) {
+  .voice-mute:not(.on) .voice-mute-t { display: none; }
+  .voice-mute { padding: 6px 8px; }
+  .voice-panel .voice-top .voice-status { font-size: 13px; }
+}
+.msg { min-width: 0; max-width: 100%; }
+.msg .voice-cards.in-chat { max-width: 100%; overflow-x: auto; margin: 6px 0 10px; }
+.msg .voice-cards.in-chat * { max-width: 100%; }
+.voice-cards table { display: block; max-width: 100%; overflow-x: auto; }
+/* A reply's "Details" part is folded away under its first lines; a card shows it at a glance. */
+.reply-details { margin-top: 6px; }
+.reply-details > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
