@@ -40,7 +40,7 @@ networks:
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:da7dddebdd7d86088211185c54872288b66bd1950ed6de27cde5b7761343a337"
+    image: "ghcr.io/pistol/discreto@sha256:d32c5f4d083a65dbc282199d0a80777ad86c2c4eb29161419991744422688b43"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3", "--no-access-log"]
     networks: [internal, mail]
     env:
@@ -56,6 +56,7 @@ containers:
       - PUBLIC_URL: "https://app.discreto.containers.tinfoil.dev"
       # Google sign-in comes back through the web app's own domain, so Google's consent
       # screen can show Discreto's name and privacy page.
+      - GOOGLE_REDIRECT_URL: "https://discreto.valentin.pistol.net/google-callback.html"
       # Stop after this many minutes without use; 0 turns it off. Needs TINFOIL_STOP_KEY.
       - IDLE_STOP_MINUTES: "60"
       - TINFOIL_CONTAINER_ID: "4b4989ce-7a75-4977-9436-010a64c701de"
@@ -75,7 +76,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:da7dddebdd7d86088211185c54872288b66bd1950ed6de27cde5b7761343a337"
+    image: "ghcr.io/pistol/discreto@sha256:d32c5f4d083a65dbc282199d0a80777ad86c2c4eb29161419991744422688b43"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     networks: [internal, inference]
     env:
