@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.151";
+const PAGE_VERSION = "0.0.152";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -3427,6 +3427,7 @@ const STEP_TOOLS = {
   "calendar.list": ["Checked your calendar", "Check your calendar", "Checking your calendar"],
   "memory.read": ["Read what it remembers", "Read memory", "Reading memory"],
   "memory.write": ["Remembered something", "Remember something", "Remembering something"],
+  "history.search": ["Looked up what it did before", "Look up what it did before", "Looking up what it did before"],
   "archive.search": ["Searched your imported chats", "Search imported chats", "Searching imported chats"],
   "web.search": ["Searched the web", "Search the web", "Searching the web"],
   "chat.background": ["Started a background job", "Start a background job", "Starting a background job"],
@@ -6963,11 +6964,11 @@ function usageSummary(entries) {
 }
 
 const TOOL_WORDS = {
-  "mail.search": "read recent mail", "mail.read": "read a message", "mail.stats": "measured the mailbox",
+  "mail.search": "searched mail", "mail.read": "read a message", "mail.stats": "measured the mailbox",
   "mail.scan": "scanned the mailbox", "gmail.count": "counted matching mail", "gmail.filters": "listed Gmail filters",
   "gmail.archive": "archive", "gmail.label": "label mail", "gmail.filter": "new filter", "gmail.trash": "move to Trash",
   "gmail.filter_delete": "delete filters", "gmail.apply_filter": "apply a filter to past mail",
-  "gmail.labels": "tidy labels", "approvals.list": "checked what waits for you", "memory.read": "looked up memory", "memory.write": "saved to memory",
+  "gmail.labels": "tidy labels", "approvals.list": "checked what waits for you", "history.search": "looked up past steps", "memory.read": "looked up memory", "memory.write": "saved to memory",
   "calls.place": "phone call", "calls.status": "checked a phone call",
   "cards.create": "made a card", "calendar.list": "read the calendar",
 };
