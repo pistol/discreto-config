@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.148";
+const PAGE_VERSION = "0.0.149";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -2342,12 +2342,16 @@ async function loadSettings() {
   const mb = setup.mailbox || {};
   const mailBox = el("div", null, "mailbox-flow");
   mailBox.hidden = true;
-  const mailActs = el("div", null, "row");
+  const mailActs = el("div", null, "row mail-acts");
   if (!gm.connected && !owner && me?.gmail?.can_connect) mailActs.append(button("Connect Gmail", () => $("gs-connect").click(), "primary"));
   // The owner's Gmail sign-in moves off Tinfoil's secret store onto the encrypted volume.
   if (owner && me?.gmail?.can_move) {
     mailActs.append(el("p", "Your Gmail sign-in is kept in Tinfoil's secret store, which Tinfoil's systems can read. Sign in with Google once to keep it only on your encrypted storage.", "meta"));
     mailActs.append(button("Sign in with Google", () => $("gs-connect").click(), "primary"));
+  }
+  // The owner's Google sign-in, done again: a fresh grant replaces the one on the volume.
+  if (owner && gm.connected && me?.gmail?.on_volume && me?.gmail?.can_connect) {
+    mailActs.append(button("Sign in with Google again", () => $("gs-connect").click(), "link"));
   }
   mailActs.append(button(gm.connected ? "Use another email" : "Connect email", () => {
     mailActs.hidden = true;
