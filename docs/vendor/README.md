@@ -16,3 +16,9 @@ minimum required 21". The bundle now compares major, minor and build together, a
 @tinfoilsh/verifier 2.x does (checkVersion). The floor is unchanged: 1.55 build 21.
 Reapply it after a rebuild until the move to tinfoil-js 2.x; tests/web/snp-firmware.test.mjs
 fails if it is missing.
+
+Floor raised (Dec 23, 2026): 1.58 build 0, from 1.55 build 21 (minimumVersion 314, minimumBuild 0
+in the bundle's SEV-SNP policy). Tinfoil requires SEV firmware 1.58 on its Genoa and Turin
+production hosts since cvmimage platform v0.1.21 (platform/policies.json, Dec 19), and the
+attestation check read 1.58 build 4, running and committed, on Discreto's host (Genoa) on Dec 23.
+The TCB minimums (boot loader 7, TEE 0, SNP 14, microcode 72) already match Tinfoil's.

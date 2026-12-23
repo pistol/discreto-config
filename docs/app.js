@@ -6,7 +6,7 @@
 // Every string from the server is rendered with textContent, never as HTML,
 // because card text comes from email. Chat replies go through renderMarkdown,
 // which builds DOM nodes the same way.
-import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=4"; // bundled tinfoil@1.4.0, see vendor/README
+import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=5"; // bundled tinfoil@1.4.0, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=4";
 import { generationCheck } from "./rollback.js?v=1";
@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.149";
+const PAGE_VERSION = "0.0.150";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
