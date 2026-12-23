@@ -1,12 +1,14 @@
 // Connectors: search, browse and add what Discreto can use, like Claude, ChatGPT, Grok and Muse
 // show theirs (Dec 21). Each entry says in plain words what would leave the enclave and who
 // gets it. Adding one only records your yes: the enclave can reach a server only once a release
-// puts it on the measured list of servers it may reach, which the verify check shows.
+// puts it on the measured list of servers it may reach, which the verify check shows. One it can
+// reach, with a sign-in of its own (Telebee, formerly ClawCall), is signed in to on its own page.
 // Kept apart from app.js so its logic can be tested on its own.
 
 export const STATUS_TEXT = {
   connected: "Connected",
   ready: "Ready",
+  needs_signin: "Added, sign in to use it",
   needs_release: "Added, waiting on a release",
   needs_build: "Added, waiting on a bridge",
   available: "Not added",
@@ -30,7 +32,7 @@ export function filterItems(items, query, category) {
   return items.filter((i) => (!category || i.category === category) && matches(i, query));
 }
 
-const ON = new Set(["connected", "ready", "needs_release", "needs_build"]);
+const ON = new Set(["connected", "ready", "needs_signin", "needs_release", "needs_build"]);
 export const isAdded = (i) => ON.has(i.status);
 
 // Yours first (connected or added), then what you can add, then what isn't available.
@@ -66,11 +68,33 @@ export function siteOf(item) {
   return { url: s, host: s.replace(/^https:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, "") };
 }
 
+// Back from a service's sign-in page: #connector=<one-time value> when it worked, or
+// #connector-failed=<why>. The words for each why are ours; the address only picks one.
+const SIGNIN_WHY = {
+  cancelled: "You cancelled it there.", refused: "The service refused it.", expired: "It took too long.",
+  "not-allowed": "Discreto wasn't given what it needs. Allow both permissions there.",
+  "wrong-server": "The answer came from the wrong server, so Discreto stopped.",
+};
+export function signInBack(hash) {
+  const ok = /(?:^#|&)connector=([A-Za-z0-9_-]{20,100})(?:&|$)/.exec(hash || "");
+  if (ok) return { done: ok[1] };
+  const bad = /(?:^#|&)connector-failed=([a-z-]{1,20})(?:&|$)/.exec(hash || "");
+  return bad ? { failed: `The sign-in didn't finish. ${SIGNIN_WHY[bad[1]] || "Try again."}` } : null;
+}
+
+// The service's own sign-in page, only when it is https on the connector's own server.
+export function signInPage(url, item) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.hostname === item.host && !u.username && !u.port ? u.href : null;
+  } catch { return null; }
+}
+
 // The address Claude needs to reach this Discreto as a connector.
 export const mcpAddress = (enclaveUrl) => `${String(enclaveUrl || "").replace(/\/+$/, "")}/mcp`;
 
 export function renderConnectors(root, view, ui) {
-  const { el, button, api, showToast, armTwoTaps, showTab, enclaveUrl, reload } = ui;
+  const { el, button, api, showToast, armTwoTaps, showTab, enclaveUrl, reload, go, origin } = ui;
   const cats = Object.fromEntries((view.categories || []).map((c) => [c.id, c.name]));
   const items = (view.items || []).map((i) => ({ ...i, category_name: cats[i.category] || "" }));
   let query = "", category = "";
@@ -143,6 +167,8 @@ export function renderConnectors(root, view, ui) {
       const how = el("p", i.how || "", "meta");
       const addr = el("code", mcpAddress(enclaveUrl), "conn-addr");
       box.append(how, addr);
+    } else if (i.signin && i.on_allowlist && i.status !== "unavailable") {
+      box.append(i.status === "connected" ? signOutRow(i) : signInRow(i));
     } else if ((i.kind === "mcp" || i.kind === "api") && i.status === "available") {
       const label = el("label", null, "conn-yes");
       const cb = el("input");
@@ -163,14 +189,56 @@ export function renderConnectors(root, view, ui) {
       cb.addEventListener("change", () => { add.disabled = !cb.checked; });
       box.append(label, add);
     } else if ((i.kind === "mcp" || i.kind === "api") && isAdded(i)) {
-      const off = button("Remove", () => {}, "link");
-      armTwoTaps(off, "Tap again to remove", async () => {
-        try { await api(`/api/connectors/${encodeURIComponent(i.id)}`, { method: "DELETE" }); showToast(`${i.name} removed.`); reload(); }
-        catch (err) { showToast(err.message); }
-      });
-      box.append(off);
+      box.append(removeButton(i));
     }
     return box;
+  }
+
+  // Signing in: the box first, then the service's own page. Adding it earlier isn't this yes: what
+  // it sends, and to whom, may have changed since.
+  function signInRow(i) {
+    const row = el("div");
+    const label = el("label", null, "conn-yes");
+    const cb = el("input");
+    cb.type = "checkbox";
+    label.append(cb, " I've read what goes out and who gets it.");
+    const b = button(`Sign in to ${i.publisher}`, async () => {
+      if (!cb.checked) { showToast("Tick the box first, so it's your choice."); return; }
+      b.disabled = true;
+      try {
+        const out = await api(`/api/connectors/${encodeURIComponent(i.id)}/signin`, { method: "POST", body: { confirm: true, origin } });
+        const page = signInPage(out.url, i);
+        if (!page) throw new Error(`Discreto got a sign-in address that isn't ${i.publisher}'s, so it stopped.`);
+        go(page);
+      } catch (err) { showToast(err.message); b.disabled = !cb.checked; }
+    }, "primary");
+    b.disabled = true;
+    cb.addEventListener("change", () => { b.disabled = !cb.checked; });
+    row.append(label, el("p", `Opens ${i.publisher}'s own page. Discreto never sees your password.`, "meta"), b);
+    if (isAdded(i)) row.append(removeButton(i));
+    return row;
+  }
+
+  function signOutRow(i) {
+    const b = button("Sign out", () => {}, "link");
+    armTwoTaps(b, "Tap again to sign out", async () => {
+      try {
+        const out = await api(`/api/connectors/${encodeURIComponent(i.id)}/signin`, { method: "DELETE" });
+        showToast(out.ended_there ? `Signed out of ${i.publisher}.`
+          : `Discreto forgot the sign-in, but ${i.publisher} didn't confirm. You can end it in your account there too.`);
+        reload();
+      } catch (err) { showToast(err.message); }
+    });
+    return b;
+  }
+
+  function removeButton(i) {
+    const off = button("Remove", () => {}, "link");
+    armTwoTaps(off, "Tap again to remove", async () => {
+      try { await api(`/api/connectors/${encodeURIComponent(i.id)}`, { method: "DELETE" }); showToast(`${i.name} removed.`); reload(); }
+      catch (err) { showToast(err.message); }
+    });
+    return off;
   }
 
   function card(i) {

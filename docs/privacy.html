@@ -26,6 +26,7 @@
     <li>Discreto runs inside a Tinfoil confidential container: sealed AMD SEV-SNP hardware whose running code is checked against a signed, publicly logged release. Your browser checks this before it sends anything, and your mail is decrypted only inside it.</li>
     <li>To answer you, Discreto sends email text to the AI model you pick. Tinfoil's models run in their own attested enclaves and don't keep or train on what they process.</li>
     <li>Web search is optional. When Discreto searches, the query goes through Tinfoil's enclave to a search provider (Exa), after email addresses, phone numbers, account numbers and secrets are stripped from it. Names stay in, and Exa doesn't learn who asked.</li>
+    <li>Phone calls are optional. If you sign in to Telebee (formerly ClawCall), Discreto can propose a call, and nothing is dialed until you approve it. The number, what the call is for, and the call's sound and transcript then go to Telebee, an outside company, and the companies it uses.</li>
     <li>If you connect Claude, Claude receives Discreto's answers, which can quote your email.</li>
     <li>This website is served by GitHub Pages. GitHub sees that you load the page, not your mail. When you sign in with Google, Google sends you back through this site with a one-time code. The code is useless without a secret that never leaves the enclave.</li>
   </ul>
@@ -39,7 +40,7 @@
 
   <h2>What Discreto never does</h2>
   <ul>
-    <li>It does not sell or rent your data, or share it beyond the model provider you pick and, if you connect it, Claude.</li>
+    <li>It does not sell or rent your data, or share it beyond the model provider you pick and, if you connect them, Claude and Telebee.</li>
     <li>It does not use your data for advertising.</li>
     <li>It does not use your data to train AI models.</li>
   </ul>

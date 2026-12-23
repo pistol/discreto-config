@@ -1,7 +1,7 @@
 # Tinfoil Container config for Discreto, written by scripts/new_config_repo.py.
 # Edit discreto-site.json (or pass flags) and re-run the script instead of editing by hand.
 # Clients verify the enclave against signed releases of this file, so this repo must stay public.
-cvm-version: 0.14.20
+cvm-version: 0.14.21
 cpus: 2
 memory: 8192
 
@@ -36,11 +36,14 @@ networks:
       - imap.mail.me.com
       - imap.mail.yahoo.com
       - imap.fastmail.com
+      # Phone calls through Telebee (formerly ClawCall): its MCP server and sign-in. Used only by
+      # someone who signs in to it on the Connectors page, and each call waits for their approval.
+      - api.telebee.ai
       - api.tinfoil.sh
 
 containers:
   - name: broker
-    image: "ghcr.io/pistol/discreto@sha256:69403d11858bd45f99d9db948290e173531fad57f6d029481bc86fc25c8c6529"
+    image: "ghcr.io/pistol/discreto@sha256:a3b3e78effb28bb39cd2a2930c81aba3b5e00e077faeac2e22f71dc0eb56b413"
     command: ["uvicorn", "--factory", "discreto.broker.app:build_from_env", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3", "--no-access-log"]
     networks: [internal, mail]
     env:
@@ -76,7 +79,7 @@ containers:
     restart: always
 
   - name: agent
-    image: "ghcr.io/pistol/discreto@sha256:69403d11858bd45f99d9db948290e173531fad57f6d029481bc86fc25c8c6529"
+    image: "ghcr.io/pistol/discreto@sha256:a3b3e78effb28bb39cd2a2930c81aba3b5e00e077faeac2e22f71dc0eb56b413"
     command: ["uvicorn", "--factory", "discreto.agent.app:build_from_env", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     networks: [internal, inference]
     env:

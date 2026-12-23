@@ -6,13 +6,13 @@
 // Every string from the server is rendered with textContent, never as HTML,
 // because card text comes from email. Chat replies go through renderMarkdown,
 // which builds DOM nodes the same way.
-import { SecureClient } from "./vendor/tinfoil-1.4.0.js?v=5"; // bundled tinfoil@1.4.0, see vendor/README
+import { SecureClient } from "./enclave-check.js?v=1"; // bundled tinfoil@2.1.0 behind 1.4.0's interface, see vendor/README
 import { ENCLAVE_URL, CONFIG_REPO, START_REPO, START_WORKFLOW } from "./config.js?v=4";
 import { renderMarkdown } from "./markdown.js?v=4";
 import { generationCheck } from "./rollback.js?v=1";
 import { EXPORT_GUIDES, uploadExport, bytesText, snippetParts } from "./archive.js?v=1";
 import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=2";
-import { renderConnectors } from "./connectors.js?v=2";
+import { renderConnectors, signInBack } from "./connectors.js?v=3";
 import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.150";
+const PAGE_VERSION = "0.0.151";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -86,7 +86,16 @@ const INVITE = (() => {
 const inviteDone = () => { try { sessionStorage.removeItem(INVITE_KEY); } catch { /* private mode */ } };
 const GMAIL_BACK = /(?:^#|&)gmail=connected(?:&|$)/.test(location.hash);
 const MAIL_BACK = /(?:^#|&)mail=connected(?:&|$)/.test(location.hash);   // back from Microsoft sign-in
-if (inviteFromHash(location.hash) || GMAIL_BACK || MAIL_BACK) history.replaceState(null, "", location.pathname + location.search);
+// Back from a connector's sign-in page. Kept for this tab until it's claimed, since you may have to
+// unlock Discreto first; the one-time value works only for you, and for 15 minutes.
+const CONNECTOR_KEY = "discreto.connector";
+let connectorBack = signInBack(location.hash);
+const CONNECTOR_HASH = Boolean(connectorBack);
+try {
+  if (connectorBack?.done) sessionStorage.setItem(CONNECTOR_KEY, connectorBack.done);
+  else if (!connectorBack && sessionStorage.getItem(CONNECTOR_KEY)) connectorBack = { done: sessionStorage.getItem(CONNECTOR_KEY) };
+} catch { /* private mode */ }
+if (inviteFromHash(location.hash) || GMAIL_BACK || MAIL_BACK || CONNECTOR_HASH) history.replaceState(null, "", location.pathname + location.search);
 // Someone invited signs in with a passkey of their own: its token and data key, in memory.
 let memberKeys = null;
 let me = null; // /api/me: who is signed in, and whether their Gmail is connected
@@ -1537,7 +1546,27 @@ async function loadMe() {
     gmailToasted = true;
     showToast(`${mailName()} connected: ${me.gmail.email}.`);
   }
+  if (me) finishConnector();
   paintGetStarted();
+}
+
+// Claim a sign-in just finished on a connector's page. Locked storage keeps it for the next try.
+async function finishConnector() {
+  const back = connectorBack;
+  if (!back) return;
+  connectorBack = null;
+  if (back.failed) { showToast(back.failed); return; }
+  const drop = () => { try { sessionStorage.removeItem(CONNECTOR_KEY); } catch { /* private mode */ } };
+  try {
+    const out = await api("/api/connectors/signin/finish", { method: "POST", body: { done: back.done } });
+    drop();
+    showToast(`Signed in to ${out.signed_in}.`);
+    showTab("connectors");
+  } catch (err) {
+    if (err.status === 423 || err.cutOff) { connectorBack = back; return; }
+    drop();
+    showToast(err.message);
+  }
 }
 
 // Get started: connect Gmail, then the first-run flows
@@ -2240,6 +2269,7 @@ async function loadConnectors() {
   renderConnectors($("connectors-body"), view, {
     el, button, api, showToast, armTwoTaps, showTab, enclaveUrl: ENCLAVE_URL,
     reload: () => loadConnectors().catch((err) => showError("connectors", err)),
+    origin: location.origin, go: (url) => { location.href = url; },
   });
 }
 
@@ -3392,6 +3422,8 @@ const STEP_TOOLS = {
   "gmail.apply_filter": ["Applied a Gmail filter", "Apply a Gmail filter", "Applying a Gmail filter"],
   "approvals.list": ["Checked what waits for approval", "Check approvals", "Checking approvals"],
   "plan.add_option": ["Added an option to a decision", "Add an option to a decision", "Adding an option to a decision"],
+  "calls.place": ["Placed a phone call", "Place a phone call", "Preparing a phone call"],
+  "calls.status": ["Checked a phone call", "Check a phone call", "Checking a phone call"],
   "calendar.list": ["Checked your calendar", "Check your calendar", "Checking your calendar"],
   "memory.read": ["Read what it remembers", "Read memory", "Reading memory"],
   "memory.write": ["Remembered something", "Remember something", "Remembering something"],
@@ -5743,6 +5775,7 @@ $("triage").addEventListener("click", async () => {
 // stays under "Exact wording", and the raw step under "Technical details".
 
 const KINDS = {
+  "calls.place": { name: "Phone call", cls: "k-danger", group: "Phone calls" },
   "gmail.label": { name: "Label", cls: "k-label", group: "Label past mail" },
   "gmail.filter": { name: "New filter", cls: "k-filter", group: "New filters for new mail" },
   "gmail.apply_filter": { name: "Apply filter", cls: "k-filter", group: "Apply filters to past mail" },
@@ -5812,6 +5845,25 @@ function senderOf(r) {
   return [];
 }
 
+const phoneWords = (to) => String(to || "").replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "+1 ($1) $2-$3");
+
+// Everything the phone agent is told, in the open: nothing about a call sits behind a fold.
+function callDetails(a) {
+  const dl = el("dl", null, "conn-facts call-facts");
+  const row = (k, v) => {
+    const items = (Array.isArray(v) ? v : [v]).filter(Boolean);
+    if (items.length) dl.append(el("dt", k), ...items.map((x) => el("dd", x)));
+  };
+  row("What it's for", a.goal);
+  row("What the phone agent is told", (a.facts || []).map((f) => `${f.label}: ${f.value}`));
+  row("What it asks", a.questions || []);
+  row("What it may agree to", a.may_agree_to?.length ? a.may_agree_to : "Nothing. It only asks and passes on.");
+  row("What it must refuse", a.never || []);
+  row("On voicemail", a.voicemail ? `It says: ${a.voicemail}` : "It hangs up.");
+  row("If the call needs you", a.ring_me ? "It rings your own phone." : "It doesn't ring you.");
+  return dl;
+}
+
 function describeStep(r) {
   const a = (r.args && typeof r.args === "object") ? r.args : {};
   const n = countIn(r.reason);
@@ -5821,7 +5873,12 @@ function describeStep(r) {
   let body = null;
   const who = a.category ? `Gmail's ${a.category} tab` : (senders.length ? plural(senders.length, "sender") : "every sender");
   const days = a.older_than_days ? `Older than ${a.older_than_days} days` : null;
-  if (r.tool === "gmail.label") {
+  if (r.tool === "calls.place") {
+    title = `Call ${a.recipient}`;
+    facts.push(chip(phoneWords(a.to), "c-strong"), chip(`For ${a.on_behalf_of}`), chip("Recorded, goes to Telebee", "c-warn"));
+    if (a.language) facts.push(chip(`Language: ${a.language}`));
+    body = callDetails(a);
+  } else if (r.tool === "gmail.label") {
     title = `Label ${n || ""} messages from ${who}`.replace("  ", " ");
     if (a.label) facts.push(chip(`Label: ${a.label}`, "c-strong"));
     if (a.to_category) facts.push(chip(`Move to ${a.to_category}`));
@@ -5973,7 +6030,9 @@ function planRow(it, pendingById) {
       const ul = el("ul", null, "plan-cards");
       if (cards.length > 1) {
         const head = el("li", null, "group-head");
-        head.append(el("span", "Each step shows exactly what it changes."), approveAllButton(cards, cards.length));
+        head.append(el("span", "Each step shows exactly what it changes."));
+        const many = cards.filter((c) => c.approve).length;
+        if (many > 1) head.append(approveAllButton(cards, many));
         ul.append(head);
       }
       ul.append(...cards);
@@ -6138,7 +6197,8 @@ async function loadApprovals() {
       const name = el("span", `${g} (${items.length})`);
       h.append(name);
       const cards = items.map((r) => approvalCard(r));
-      if (items.length > 1) h.append(approveAllButton(cards, items.length, name, g));
+      // Phone calls are approved one by one, each on its own card.
+      if (items.length > 1 && key !== "calls.place") h.append(approveAllButton(cards, items.length, name, g));
       list.append(h, ...cards);
       // A long group (a big cleanup proposes many steps) shows its first 25; the rest are a tap
       // away, and Approve all still covers every one.
@@ -6288,7 +6348,8 @@ function approvalCard(r) {
   const actions = el("div", null, "actions");
   const status = el("div", null, "step-status");
   status.hidden = true;
-  const approveBtn = button("Approve", () => decide(true), "primary");
+  const isCall = r.tool === "calls.place";
+  const approveBtn = button(isCall ? "Place this call" : "Approve", () => decide(true), "primary");
   const denyBtn = button("Deny", () => decide(false), "danger");
   actions.append(approveBtn, denyBtn);
   // Returns true when the step ran (or was denied) without an error. A second tap while it
@@ -6308,11 +6369,12 @@ function approvalCard(r) {
     status.hidden = false;
     status.className = "step-status";
     status.replaceChildren(el("span", null, "spinner"),
-      el("span", approve ? " Approved. Making the change in Gmail, big steps can take a minute..." : " Denying..."));
+      el("span", approve && isCall ? " Placing the call..." : approve ? " Approved. Making the change in Gmail, big steps can take a minute..." : " Denying..."));
     let ok = true, final = false;
     try {
       const out = await api(`/api/approvals/${r.id}`, { method: "POST", body: { approve } });
       const res = out && out.result;
+      if (res?.turn && chatId && res.chat_id === chatId) followJob(chatId, { turn: res.turn, title: res.title });
       if (!approve) status.textContent = "Denied. Nothing changed.";
       else if (res && res.error) { ok = false; final = true; status.textContent = `Failed: ${res.error}`; }
       else if (res && Array.isArray(res.failed) && res.failed.length) {
@@ -6339,18 +6401,20 @@ function approvalCard(r) {
     if (!ok && !final) { actions.hidden = false; approveBtn.textContent = "Try again"; }
     else { actions.remove(); delete li.approve; }
     if (!ok && final) delete li.approve;
-    if (typeof li.approve !== "function") { approvalsLeft = Math.max(0, approvalsLeft - 1); syncApprovalCounts(); }
+    const spent = !li.contains(actions);
+    if (spent) { approvalsLeft = Math.max(0, approvalsLeft - 1); syncApprovalCounts(); }
     if (!ok && final && !/propose it again|running|replaced|Partly done/.test(status.textContent)) status.textContent += " Ask Discreto to propose it again.";
     refreshBadges();
     return ok;
   };
-  li.approve = () => decide(true);
+  if (!isCall) li.approve = () => decide(true);   // what Approve all runs: never a phone call
   li.append(status, actions);
   return li;
 }
 
 function resultWords(tool, res) {
   if (!res || typeof res !== "object") return "";
+  if (tool === "calls.place") return res.placed ? `Calling ${res.recipient} now. Its chat shows the call; Stop there hangs up, and how it went is posted when it's over.` : "";
   const n = (x) => Number(x).toLocaleString();
   const bits = [];
   if (typeof res.changed === "number") bits.push(`${n(res.changed)} messages changed`);
@@ -6904,6 +6968,7 @@ const TOOL_WORDS = {
   "gmail.archive": "archive", "gmail.label": "label mail", "gmail.filter": "new filter", "gmail.trash": "move to Trash",
   "gmail.filter_delete": "delete filters", "gmail.apply_filter": "apply a filter to past mail",
   "gmail.labels": "tidy labels", "approvals.list": "checked what waits for you", "memory.read": "looked up memory", "memory.write": "saved to memory",
+  "calls.place": "phone call", "calls.status": "checked a phone call",
   "cards.create": "made a card", "calendar.list": "read the calendar",
 };
 const toolWords = (t) => TOOL_WORDS[t] || t || "";
@@ -6933,6 +6998,7 @@ function logLine(e) {
       const err = r && r.error;
       if (err) return { text: `Failed, ${toolWords(d.tool)}: ${first(String(err))}`, show: true, bad: true };
       if (d.tool === "undo") return { text: `Undo done. ${resultWords(d.tool, r)}`, show: true };
+      if (d.tool === "calls.place") return { text: `Phone call. ${resultWords(d.tool, r)}`, show: true };
       if (String(d.tool || "").startsWith("gmail.") && !["gmail.count", "gmail.filters"].includes(d.tool)) {
         return { text: `Done, ${toolWords(d.tool)}. ${resultWords(d.tool, r)}`, show: true };
       }
@@ -6946,8 +7012,8 @@ function logLine(e) {
     case "decision": return d.failed
       ? { text: `You chose "${first(d.chose || "")}", and a step failed`, show: true, bad: true }
       : { text: `You chose "${first(d.chose || "")}"`, show: true };
-    case "archive": case "mailbox": case "connectors": case "feed": case "members": {
-      const what = { archive: "Archive", mailbox: "Mailbox", connectors: "Connectors", feed: "Feed", members: "People" }[e.kind];
+    case "archive": case "mailbox": case "connectors": case "calls": case "feed": case "members": {
+      const what = { archive: "Archive", mailbox: "Mailbox", connectors: "Connectors", calls: "Phone calls", feed: "Feed", members: "People" }[e.kind];
       const bad = Boolean(d.error) || /fail/i.test(d.event || "");
       return { text: `${what}: ${d.event || "update"}${d.error ? `: ${first(d.error)}` : ""}`, show: true, bad };
     }
@@ -7285,9 +7351,10 @@ const VERIFY_GROUPS = [
     lead: "Your messages are encrypted to keys made inside the enclave, and this page checked those keys before sending anything.",
     key: ["Enclave encryption key", (d) => d.hpkePublicKey || d.tlsPublicKey],
     more: (d) => [
-      ["text", "The attestation names the keys the enclave holds. What this page sends, and each reply, is encrypted to that HPKE key, so no one in between, Tinfoil or the cloud host included, can read it."],
+      ["text", "The attestation names the keys the enclave holds. What this page sends, and each reply, is encrypted to its post-quantum key when it has one (ML-KEM-768 with X25519), else to its HPKE key, so no one in between, Tinfoil or the cloud host included, can read it."],
       ["TLS key fingerprint", d.tlsPublicKey],
       ["HPKE public key", d.hpkePublicKey],
+      ["Post-quantum key (SHA-256)", d.hpkePQKeyFingerprint],
     ] },
   { title: "Code is auditable", steps: ["fetchDigest", "verifyCode"], badge: "Verified",
     lead: "The code comes from your config repo, built by GitHub Actions and recorded in the Sigstore transparency log.",
