@@ -17,7 +17,7 @@ import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeys
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
-import { tinfoilReachable, startRun, activeStart, diagnose, probe, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=2";
+import { tinfoilReachable, startRun, activeStart, diagnose, probe, checkHealth, UP_NOT_HERE, NO_TINFOIL, NO_DISCRETO, GRACE_MS } from "./reach.js?v=3";
 import { createVoice, timingLine, transcript } from "./voice.js?v=14";
 import { createCards } from "./genui.js?v=2";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.146";
+const PAGE_VERSION = "0.0.147";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -711,14 +711,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Every check gives up after a few seconds: a request that hangs while Discreto boots (seen on
 // iPhone) would otherwise stall the start loop's counter and keep it waiting after it's up.
-async function isUp(timeoutMs = 5000) {
-  try {
-    const signal = timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
-    const r = await fetch(`${ENCLAVE_URL}/healthz`, { cache: "no-store", signal });
-    return r.ok;
-  } catch {
-    return false;
-  }
+// The last failed health check, so the Start page can say how it failed.
+let lastHealthFail = null;
+async function isUp(timeoutMs = 6000) {
+  const got = await checkHealth(`${ENCLAVE_URL}/healthz`, { timeoutMs });
+  lastHealthFail = got.ok ? null : got;
+  return got.ok;
 }
 
 // Stopped: nothing to check yet, so the shield waits, and says why.
@@ -917,7 +915,8 @@ $("start-form").addEventListener("submit", async (e) => {
     // until then and every second after, to notice it as soon as it answers.
     await sleep(Date.now() - t0 < 45000 ? 3000 : 1000);
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.${warn}`;
-    if (await isUp(2500)) {
+    // Long enough for a slow route: a check cut off mid-connection only starts the next one over.
+    if (await isUp(6000)) {
       localStorage.removeItem(START_AT_KEY);
       markStart("boot");
       // Without saved keys there's nothing to carry over, so reload as before.
@@ -939,6 +938,16 @@ $("start-form").addEventListener("submit", async (e) => {
       const why = await diagnose(`${ENCLAVE_URL}/healthz`, { started: Boolean(startedAt), startedAt });
       if (why) { msg.textContent = why; btn.disabled = false; watchReachable(); return; }
     }
+    // GitHub's run only ends once Discreto answers (or found it running already), and this
+    // network reaches its host: so if this browser's own check still fails, say how, now,
+    // rather than counting to 6 minutes.
+    if (startedAt && Date.now() - startedAt >= GRACE_MS && lastHealthFail) {
+      const fail = lastHealthFail;
+      msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`)) ? UP_NOT_HERE(fail, 6000) : NO_DISCRETO;
+      btn.disabled = false;
+      watchReachable();
+      return;
+    }
   }
   localStorage.removeItem(START_AT_KEY);
   msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
@@ -953,7 +962,13 @@ $("start-form").addEventListener("submit", async (e) => {
 function watchReachable() {
   clearInterval(stoppedPoll);
   stoppedPoll = setInterval(async () => {
-    if ($("start-btn").disabled || document.hidden || !(await isUp())) return;
+    if ($("start-btn").disabled || document.hidden) return;
+    if (!(await isUp())) {
+      // Still failing: keep the reason current (it may change from blocked to a timeout).
+      const m = $("stopped-msg");
+      if (lastHealthFail && m && /check of it failed/.test(m.textContent)) m.textContent = UP_NOT_HERE(lastHealthFail, 6000);
+      return;
+    }
     clearInterval(stoppedPoll);
     stoppedPoll = null;
     if (startSecrets) await resumeAfterStart(startSecrets);

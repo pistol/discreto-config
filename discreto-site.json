@@ -4,7 +4,7 @@
   "config_repo_name": "discreto-config",
   "org": "discreto",
   "instance": "app",
-  "digest": "sha256:67efec578e55cababfa03793340bc28f2242343079cb117d391330c4971015d5",
+  "digest": "sha256:da7dddebdd7d86088211185c54872288b66bd1950ed6de27cde5b7761343a337",
   "mail_secret": false,
   "google": false,
   "google_callback_on_web": false,

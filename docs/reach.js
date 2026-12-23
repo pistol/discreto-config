@@ -24,6 +24,39 @@ export async function probe(url, { timeoutMs = 6000, fetchFn = fetch } = {}) {
   }
 }
 
+// Discreto's own health check, read the way the page reads it (a normal request, so the browser
+// must be allowed to read the answer). Says how it failed, so the Start page can name the cause:
+// timeout (no answer in time: a slow route, like a VPN), blocked (the browser got no readable
+// answer: dropped on the way, a content blocker, or a page opened from another address than the
+// one Discreto allows), status (an HTTP error, with its code) or answer (something that isn't
+// Discreto's health check).
+export async function checkHealth(url, { timeoutMs = 6000, fetchFn = fetch, now = () => Date.now() } = {}) {
+  const t0 = now();
+  try {
+    const signal = timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
+    const r = await fetchFn(url, { cache: "no-store", signal });
+    if (!r.ok) return { ok: false, why: "status", status: r.status, ms: now() - t0 };
+    let body = null;
+    try { body = await r.json(); } catch { /* not JSON */ }
+    if (!body || body.ok !== true) return { ok: false, why: "answer", ms: now() - t0 };
+    return { ok: true, ms: now() - t0 };
+  } catch (err) {
+    const name = err?.name || "";
+    return { ok: false, why: name === "TimeoutError" || name === "AbortError" ? "timeout" : "blocked", ms: now() - t0 };
+  }
+}
+
+// One line on a failed health check, for the Start page.
+export function healthWords(fail, timeoutMs = 6000) {
+  if (!fail || fail.ok) return "";
+  if (fail.why === "timeout") return `no answer within ${Math.round(timeoutMs / 1000)} s (a slow route, like a VPN)`;
+  if (fail.why === "status") return `it answered with an HTTP ${fail.status} error`;
+  if (fail.why === "answer") return "something other than Discreto answered";
+  return "this browser got no readable answer (dropped on the way, a content blocker, or this page opened from another address than Discreto allows)";
+}
+
+export const UP_NOT_HERE = (fail, timeoutMs) => `Discreto is running, but this browser's check of it failed: ${healthWords(fail, timeoutMs)}. This page keeps trying every 5 seconds.`;
+
 export async function tinfoilReachable(opts = {}) {
   const got = await Promise.all(TINFOIL_HOSTS.map((u) => probe(u, opts)));
   return got.some(Boolean);
