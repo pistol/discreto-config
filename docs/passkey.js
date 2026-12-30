@@ -158,6 +158,72 @@ async function aesKey(prfOutput, salt) {
     base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 
+// The key that opens the owner's own data in Discreto, made from the same Face ID or Touch ID
+// as the vault's. The storage key only opens the disk, and invited people hold a copy of it.
+// The passkey's id and salt go with it: neither is secret, and they let another device that
+// has the passkey make the same key.
+async function ownKey(prf, credId, salt) {
+  const base = await crypto.subtle.importKey("raw", prf, "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info: enc.encode("discreto owner data v1") },
+    base, 256);
+  return { key: b64(bits), cred: b64(credId), salt: b64(salt) };
+}
+
+// On a device whose saved keys don't open the data: ask for a passkey that does. ways is
+// Discreto's list of them ({ kind, cred, salt }).
+export async function openWays(ways) {
+  const known = (ways || []).filter((w) => w.kind === "passkey" && w.cred && w.salt);
+  if (!known.length) throw new Error("no passkey opens this data");
+  const b64url = (s) => s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const evalByCredential = Object.fromEntries(known.map((w) => [b64url(w.cred), { first: unb64(w.salt) }]));
+  const got = await navigator.credentials.get({
+    publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: known.map((w) => ({ type: "public-key", id: unb64(w.cred) })),
+      userVerification: "required",
+      timeout: 60000,
+      // eval is for a browser that doesn't know evalByCredential, where there is one passkey.
+      extensions: { prf: { eval: { first: unb64(known[0].salt) }, evalByCredential } },
+    },
+  });
+  const out = got && got.getClientExtensionResults().prf;
+  const cred = got && b64(got.rawId);
+  const way = known.find((w) => w.cred === cred);
+  if (!way || !out || !out.results || !out.results.first) throw new Error("this browser can't open the data with that passkey");
+  return ownKey(out.results.first, unb64(way.cred), unb64(way.salt));
+}
+
+// A recovery code, for the day the passkey is gone: everything needed to sign in, open the
+// disk and open the data, as one line to keep in a password manager. Discreto never sees it,
+// only a key made from its secret part.
+const RECOVERY = "discreto-recovery-1.";
+const b64u = (bytes) => b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = (s) => unb64(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+
+async function recoveryKey(secret) {
+  const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"]);
+  return b64(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0),
+    info: enc.encode("discreto recovery v1") }, base, 256));
+}
+
+export async function makeRecovery({ token, storageKey }) {
+  if (!token || !storageKey) throw new Error("sign in with your passkey first");
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const code = RECOVERY + b64u(enc.encode(JSON.stringify({ t: token, s: storageKey, r: b64u(secret) })));
+  return { code, key: await recoveryKey(secret) };
+}
+
+// What a recovery code holds: { token, storageKey, key }, or null when text isn't one.
+export async function readRecovery(text) {
+  const t = String(text || "").replace(/\s+/g, "");
+  if (!t.startsWith(RECOVERY)) return null;
+  try {
+    const got = JSON.parse(dec.decode(unb64u(t.slice(RECOVERY.length))));
+    if (typeof got.t !== "string" || typeof got.s !== "string" || typeof got.r !== "string") return null;
+    return { token: got.t, storageKey: got.s, key: await recoveryKey(unb64u(got.r)) };
+  } catch { return null; }
+}
+
 async function prfFrom(credId, salt) {
   const got = await navigator.credentials.get({
     publicKey: {
@@ -202,7 +268,7 @@ export async function createVault(secrets) {
   const prf = ext.results && ext.results.first ? ext.results.first : await prfFrom(credId, salt);
   forgetVault();
   await seal(credId, salt, prf, secrets);
-  return opened(credId, salt, prf, secrets);
+  return { ...opened(credId, salt, prf, secrets), own: await ownKey(prf, credId, salt) };
 }
 
 const count = () => Number(localStorage.getItem(COUNT)) || 0;
@@ -271,7 +337,8 @@ async function tryNext(v) {
   }
 }
 
-// Face ID or Touch ID, then the saved secrets: { token, storageKey, githubToken }.
+// Face ID or Touch ID, then the saved secrets: { token, storageKey, githubToken }, and own, the
+// key that opens the owner's data.
 export async function openVault() {
   let v = localVault();
   if (!v) throw new Error("No keys are saved on this device.");
@@ -285,5 +352,6 @@ export async function openVault() {
   }
   // It opened, so its passkey works on this site: say so, for other devices.
   if (!v.host && HOST.test(here())) localStorage.setItem(VAULT_KEY, JSON.stringify({ ...v, host: here() }));
-  return opened(unb64(v.cred), unb64(v.salt), prf, got.secrets);
+  const cred = unb64(v.cred), salt = unb64(v.salt);
+  return { ...opened(cred, salt, prf, got.secrets), own: await ownKey(prf, cred, salt) };
 }

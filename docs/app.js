@@ -13,7 +13,7 @@ import { generationCheck } from "./rollback.js?v=1";
 import { EXPORT_GUIDES, uploadExport, bytesText, snippetParts } from "./archive.js?v=1";
 import { PROMPT as MEMIMP_PROMPT, GUIDES as MEMIMP_GUIDES, FLAG_TEXT as MEMIMP_FLAGS, textFromFile, MAX_TEXT as MEMIMP_MAX } from "./memimport.js?v=2";
 import { renderConnectors, signInBack } from "./connectors.js?v=3";
-import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite } from "./passkey.js?v=8";
+import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeysAvailable, vaultFile, publishedVault, adoptVault, publishedIsCurrent, sharedSite, openWays, makeRecovery, readRecovery } from "./passkey.js?v=9";
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.153";
+const PAGE_VERSION = "0.0.154";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -47,6 +47,9 @@ let client = null;
 const STORAGE_KEY = "discreto.storageKey";
 // Secrets opened with Touch ID stay in memory for this page only.
 let storageKeyMem = null;
+// The owner's own data key, made from their passkey ({ key, cred, salt }), in this page's memory
+// only: a restart needs it again, and nothing on this device keeps it.
+let ownKeyMem = null;
 let githubMem = null;
 let vaultUpdate = null;
 // iPhones and iPads unlock with Face ID; Macs and the rest say Touch ID.
@@ -158,6 +161,22 @@ async function openSession() {
   return session;
 }
 
+// The session ran out: maybe a restart this page never noticed (a tab in the background). Then
+// storage is locked and the reads come back empty, so look, open it and read again.
+let reopening = false;
+async function reopenSoon() {
+  if (reopening || $("app").hidden) return;
+  reopening = true;
+  try {
+    const st = await api("/api/storage?own=1", { quiet: true });
+    if (st.state !== "locked" && st.data !== "locked") return;
+    await checkStorage(st);
+    if (!storageOpen) return;
+    if (!$("tab-settings").hidden) loadSettings();
+    else reloadActive();
+  } catch { /* the next call says what's wrong */ } finally { reopening = false; }
+}
+
 const SIGNED_OUT = "Signed out.";
 
 function ensureSession() {
@@ -233,6 +252,7 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
       }
       res = await signedFetch(fresh, path, method, bytes, signal);
       detail = await detailOf(res);
+      if (!memberKeys) reopenSoon();
     }
   } catch (err) {
     if (err.signedOut) throw err;
@@ -502,6 +522,10 @@ function signOut() {
   clearInterval(badgeTimer);
   badgeTimer = null;
   token = null;
+  ownKeyMem = null;
+  ownWaits = null;
+  ownIsRecovery = recoveryProven = false;
+  closeRecovery();
   memberKeys = null;
   me = null;
   localStorage.removeItem(TOKEN_KEY);
@@ -527,8 +551,20 @@ $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const typed = $("token").value.trim();
   if (!typed) return;   // a second Enter after the box was cleared
-  token = typed;
-  if ($("remember").checked) localStorage.setItem(TOKEN_KEY, token);
+  const rec = await readRecovery(typed);
+  if (!rec && typed.replace(/\s+/g, "").startsWith("discreto-recovery-")) {
+    alertLine("That recovery code isn't complete. Copy all of it.");
+    return;
+  }
+  if (rec) {
+    recoveryProven = false;
+    vaultUpdate = null;
+    storageKeyMem = rec.storageKey;
+    ownKeyMem = { key: rec.key, cred: "", salt: "" };
+    ownIsRecovery = true;
+  }
+  token = rec ? rec.token : typed;
+  if (!rec && $("remember").checked) localStorage.setItem(TOKEN_KEY, token);
   $("token").value = "";
   inviteDone();   // the owner signing in: an invite link opened in this tab isn't theirs to use
   await start({ again: true });
@@ -565,7 +601,7 @@ async function doStart() {
     if (memberKeys) await api("/api/me/unlock", { method: "POST", body: { key: memberKeys.dataKey } });
     // Opens the session first, then checks it works, with the storage state the next step
     // needs anyway (a cheap read, unlike building the cards).
-    signinStorage = await api("/api/storage");
+    signinStorage = await api("/api/storage?own=1");
     markStart("signin");
     if (!tele.loaded) { tele.loaded = true; teleLoad(performance.now()); }
   } catch (err) {
@@ -1120,21 +1156,19 @@ async function unlockStorage(key, initialize) {
   msg.hidden = false;
   msg.textContent = initialize ? "Setting up storage..." : "Unlocking...";
   try {
-    const res = await api("/api/storage/unlock", { method: "POST", body: { key, initialize } });
+    const res = await api("/api/storage/unlock", { method: "POST",
+      body: { key, initialize, own_key_next: Boolean(ownKeyMem) && !ownIsRecovery } });
     if (res) checkGeneration(res.generation);
-    $("storage").hidden = true;
-    storageOpen = true;
-    syncApp();
     // Only a key the volume itself accepted gets saved as the working key.
     lastKeyChecked = !(res && res.verified === false);
-    // Counts read before the unlock came from the empty locked database, so read them again.
-    refreshBadges();
-    syncFeedRail();
-    // Read while locked, the Connectors switch came from the empty in-memory data: read it again.
-    showConnectorsTab();
-    if (!lastKeyChecked) { showToast("Storage was already open, so this key wasn't checked or saved."); return true; }
-    storageKeyMem = key;
-    if (vaultUpdate) vaultUpdate({ storageKey: key }).catch(() => {});
+    if (!lastKeyChecked) showToast("Storage was already open, so this key wasn't checked or saved.");
+    else {
+      storageKeyMem = key;
+      if (vaultUpdate) vaultUpdate({ storageKey: key }).catch(() => {});
+    }
+    // The disk is open. The owner's data on it opens with their own key.
+    if (await openOwn(res)) ownOpened();
+    else showOwn(res);
     return true;
   } catch (err) {
     // The volume's own report (mount details) goes to the Log, not the page.
@@ -1152,6 +1186,141 @@ async function unlockStorage(key, initialize) {
   }
 }
 
+// The owner's own data: the storage key opens the disk, which invited people can do too, and
+// then the key from the owner's passkey opens the data. Discreto moves the data under that key
+// the first time it gets one.
+let ownWaits = null;        // what /api/storage said while the data waits for the passkey
+let ownIsRecovery = false;  // signed in with a recovery code: it opens the data, and never seals it
+let recoveryProven = false; // and that code did open it
+let ownGone = false;        // the data's own copy is missing from the disk
+// This device has seen the data under its own key, so a disk without that copy is said, not
+// taken for one that never had it.
+const SEALED_SEEN = "discreto.ownKey";
+async function openOwn(st) {
+  if (!st || !st.data) return true;   // someone invited, or a Discreto that keeps nothing
+  const open = st.data === "unlocked";
+  if (st.own_key) localStorage.setItem(SEALED_SEEN, "1");
+  if (open && !(ownIsRecovery && !recoveryProven) && (st.own_key || !ownKeyMem || ownIsRecovery)) return true;
+  if (open && !st.own_key && ownIsRecovery) return true;
+  if (!ownKeyMem || (ownIsRecovery && !st.own_key && !st.missing)) return false;
+  try {
+    const r = await api("/api/me/unlock", { method: "POST",
+      body: { ...ownKeyMem, sealed_before: Boolean(localStorage.getItem(SEALED_SEEN)) } });
+    if (r.own_key) localStorage.setItem(SEALED_SEEN, "1");
+    if (r.moved) {
+      showToast("Your data now has its own key, made from your passkey.");
+      localStorage.removeItem(RECOVERY_LATER);   // a code from before a new key opens nothing: offer one
+    }
+    if (r.own_key === false) showToast(`Your data doesn't have its own key yet: ${r.why}. Discreto tries again when you next sign in.`);
+    if (ownIsRecovery && !recoveryProven) {
+      // The code works, so the passkey it stands in for is gone, and the keys saved with it.
+      recoveryProven = true;
+      forgetVault();
+      localStorage.setItem(SKIP_PUBLISHED, "1");
+      localStorage.removeItem("discreto.passkeyDeclined");
+    }
+    return true;
+  } catch (err) {
+    ownGone = err.status === 410;
+    if (open && ownIsRecovery && err.status === 400) {
+      ownKeyMem = null;
+      showToast("This recovery code no longer opens your data. It's open now because you signed in elsewhere since the last restart.");
+      return true;
+    }
+    if (open && err.status !== 409) { console.warn(`Your data didn't get its own key: ${err.message}`); return true; }
+    if (err.status === 400) return false;   // not one of its passkeys: showOwn asks for one that is
+    ownSaid = err.message;
+    return false;
+  }
+}
+
+let ownSaid = "";
+function ownOpened() {
+  ownWaits = null;
+  ownGone = false;
+  $("storage-over").hidden = true;
+  $("storage").hidden = true;
+  storageOpen = true;
+  syncApp();
+  // Counts and switches read before this came from the empty locked database: read them again.
+  refreshBadges();
+  syncFeedRail();
+  showConnectorsTab();
+  offerRecovery();
+}
+
+function showOwn(st, why = ownSaid) {
+  ownSaid = "";
+  ownWaits = st;
+  storageOpen = false;
+  syncApp();
+  $("storage").hidden = false;
+  $("storage-bio").hidden = false;
+  $("storage-manual").hidden = true;
+  $("storage-other").hidden = true;
+  $("storage-msg").hidden = false;
+  $("storage-msg").textContent = why ? `Your data didn't open: ${why}` : "Your data opens with your passkey.";
+  // Only the owner decides to go on without a copy that is gone.
+  $("storage-over").hidden = !(ownGone && ownKeyMem);
+}
+
+armTwoTaps($("storage-over"), "Tap again to go on with the older copy", async () => {
+  try { await startOver(); ownOpened(); reloadActive(); }
+  catch (err) { showOwn(ownWaits, err.message); }
+});
+
+async function startOver() {
+  const r = await api("/api/me/unlock", { method: "POST", body: { ...ownKeyMem, sealed_before: true, start_over: true } });
+  if (r.own_key) localStorage.removeItem(RECOVERY_LATER);
+  else {
+    localStorage.removeItem(SEALED_SEEN);
+    showToast(`Your data doesn't have its own key yet: ${r.why}.`);
+  }
+}
+
+// The button while only the data waits: one prompt, for any passkey that opens it. A passkey of
+// this device that didn't is let in too, so the next time needs no second one.
+async function ownUnlock() {
+  if (bioUnlocking) return;
+  bioUnlocking = true;
+  let st = ownWaits;
+  try {
+    if ((st.ways || []).some((w) => w.kind === "passkey")) {
+      const mine = ownIsRecovery ? null : ownKeyMem;
+      const other = await openWays(st.ways);
+      const add = mine && mine.cred !== other.cred ? { add: mine } : {};
+      await api("/api/me/unlock", { method: "POST", body: { ...other, ...add } });
+      ownKeyMem ||= other;
+    } else {
+      vaultUpdate = (await openKeys()).update;
+      if (!(await openOwn(st))) throw new Error(ownSaid || "that passkey doesn't open it");
+    }
+    ownOpened();
+    reloadActive();
+  } catch (err) { showOwn(st, bioWhy(err)); }
+  finally { bioUnlocking = false; }
+}
+
+// Going back to a version from before v0.0.154, from the console (docs/BUILD-YOUR-OWN.md): it opens
+// only the plain database, so Discreto writes that one first, with everything up to now.
+window.discretoWayBack = async () => {
+  const v = await openKeys();
+  return api("/api/storage/way-back", { method: "POST", body: { key: v.own.key } });
+};
+
+// A passkey made just now on this device: let it open the data as well.
+async function letIn(own) {
+  const st = await api("/api/storage?own=1", { quiet: true });
+  if (st.data && st.own_key) {
+    const has = ownKeyMem || await openWays(st.ways);
+    const r = await api("/api/me/unlock", { method: "POST", body: { key: has.key, add: own } });
+    if (r.add_failed) throw new Error(r.add_failed);
+  }
+  ownKeyMem = own;
+  ownIsRecovery = false;
+  if (st.data && !st.own_key) await openOwn(st);
+}
+
 function reloadActive() {
   const active = document.querySelector("nav button.active");
   if (active) showTab(active.dataset.tab);
@@ -1160,16 +1329,17 @@ function reloadActive() {
 // Whether storage is unlocked; the iPhone app gets tabs and badges only after that.
 let storageOpen = false;
 async function checkStorage(known = null) {
-  let state;
+  let state, st0 = null;
   try {
     let st = known;
     // Just after a restart one read can fail: one more try, then wait for Discreto to answer,
     // rather than leaving the app open over storage that is locked with no way to unlock.
     if (!st) {
-      try { st = await api("/api/storage", { quiet: true }); }
-      catch { await new Promise((r) => setTimeout(r, 2000)); st = await api("/api/storage", { quiet: true }); }
+      try { st = await api("/api/storage?own=1", { quiet: true }); }
+      catch { await new Promise((r) => setTimeout(r, 2000)); st = await api("/api/storage?own=1", { quiet: true }); }
     }
     state = st.state;
+    st0 = st;
     checkGeneration(st.generation);
   } catch (err) {
     // Only an outage waits for Discreto again: any other failure would re-arm the watch for good.
@@ -1177,10 +1347,23 @@ async function checkStorage(known = null) {
     if (down && !$("app").hidden && token) watchRestart();
     return false;
   }
-  storageOpen = state !== "locked";
-  if (storageOpen) syncFeedRail();
+  if (state !== "locked") {
+    if (await openOwn(st0)) {
+      if (st0.data === "locked") { ownOpened(); return; }
+      ownWaits = null;
+      storageOpen = true;
+      $("storage").hidden = true;
+      syncFeedRail();
+      syncApp();
+      offerRecovery();
+      return;
+    }
+    // The disk is open and the data isn't. Without a passkey here and with no key of its own
+    // yet, the storage key still opens it, as before.
+    if (hasVault() || st0.own_key) { showOwn(st0); return; }
+  }
+  storageOpen = false;
   syncApp();
-  if (storageOpen) { $("storage").hidden = true; return; }
   const saved = storageKeyMem || localStorage.getItem(STORAGE_KEY);
   if (saved) {
     if (await unlockStorage(saved, false)) return;
@@ -1231,7 +1414,7 @@ async function bioUnlock(auto) {
   else showStorageManual($("storage-msg").textContent);
 }
 
-$("storage-passkey").addEventListener("click", () => bioUnlock(false));
+$("storage-passkey").addEventListener("click", () => (ownWaits ? ownUnlock() : bioUnlock(false)));
 $("storage-other").addEventListener("click", () => showStorageManual());
 
 // Show the storage key saved with Touch ID, so it can be checked or backed up.
@@ -1309,7 +1492,12 @@ $("storage-init").addEventListener("click", oneAtATime(async () => {
 // picked them up from the config repo (old keys for another address), they are
 // dropped, so the page stops asking for Face ID and offers to set it up here.
 async function openKeys() {
-  try { return await openVault(); }
+  try {
+    const v = await openVault();
+    ownKeyMem = v.own;
+    ownIsRecovery = false;
+    return v;
+  }
   catch (err) {
     if (err && err.name === "NotAllowedError" && dropStaleVault(await publishedVault(CONFIG_REPO))) {
       vaultUpdate = null;
@@ -2491,7 +2679,16 @@ async function loadSettings() {
   const storageOk = setup.storage === "unlocked";
   checks.append(checkRow(storageOk, "Encrypted storage",
     storageOk ? "Unlocked" : setup.storage === "locked" ? "Locked: unlock it to use Discreto" : setup.storage || "Unknown"));
-  checks.append(checkRow(true, "Passkey", owner ? "Opens your keys on this device" : "Your data is encrypted with it"));
+  checks.append(checkRow(true, "Passkey", owner
+    ? (s.own_key?.on ? "Opens your keys and your data" : "Opens your keys on this device") : "Your data is encrypted with it"));
+  if (owner && s.own_key?.why) {
+    checks.append(checkRow(false, "Your data's own key", `Not in place yet: ${s.own_key.why}`,
+      ownKeyMem?.cred && button("Try now", async () => { try { await startOver(); } catch (err) { showToast(err.message); } loadSettings(); }, "link")));
+  }
+  if (owner && s.own_key?.on) {
+    checks.append(checkRow(s.own_key.recovery, "Recovery code", s.own_key.recovery ? "Opens your data if your passkey is ever gone" : "Not made: without your passkey, nothing opens your data",
+      button(s.own_key.recovery ? "Replace" : "Make one", () => showRecovery(!s.own_key.recovery), "link")));
+  }
   if (owner) {
     const toPeople = () => showTab("people");
     checks.append(checkRow(setup.start_key, "Start key for invited people", setup.start_key ? "Saved" : "Not set",
@@ -2578,7 +2775,29 @@ async function loadSettings() {
   // Storage
   const storeFacts = [["Your data on Discreto", fmtBytes(s.data_bytes)]];
   if (s.volume) storeFacts.push(["Encrypted volume", `${fmtBytes(s.volume.used_bytes)} used of ${fmtBytes(s.volume.total_bytes)}`]);
-  body.append(section("Storage", factsList(storeFacts)));
+  const storeBox = section("Storage", factsList(storeFacts));
+  const old = owner && s.own_key?.old_copy;
+  if (old) {
+    const msg = el("p", old.changed
+      ? `The old copy (${fmtBytes(old.bytes)}) changed after the move, so an older version of Discreto wrote to it. It may hold something that isn't here. The storage key opens it.`
+      : `The copy from before your data had its own key is still here (${fmtBytes(old.bytes)}). The storage key opens it. Delete it once everything looks right.`, "meta");
+    const del = button("Delete the old copy", () => {});
+    armTwoTaps(del, "Tap again to delete it", async () => {
+      del.disabled = true;
+      try {
+        // The passkey once more: Discreto opens the data from disk with it before the old copy goes.
+        const st = await api("/api/storage?own=1");
+        const { key } = ownIsRecovery ? ownKeyMem : await openWays(st.ways);
+        msg.textContent = "Deleting. This can take a minute.";
+        await api("/api/storage/old-copy/delete", { method: "POST", body: { key, changed_ok: Boolean(old.changed) } });
+        showToast("The old copy is deleted.");
+      }
+      catch (err) { showToast(`The old copy is still here: ${bioWhy(err)}`); }
+      loadSettings();
+    });
+    storeBox.append(msg, del);
+  }
+  body.append(storeBox);
 
 }
 
@@ -2705,7 +2924,10 @@ $("passkey-save").addEventListener("click", async () => {
   sessionStorage.removeItem(GITHUB_KEY);
   $("passkey-offer").hidden = true;
   $("passkey-gh").value = "";
-  showToast("Saved. Next time, sign in with your passkey.");
+  try {
+    await letIn(v.own);
+    showToast("Saved. Next time, sign in with your passkey.");
+  } catch (err) { showToast(`Saved, but this passkey can't open your data yet: ${bioWhy(err)}`); }
   saveVault();
   offerGithub();
 });
@@ -2779,6 +3001,64 @@ $("github-later").addEventListener("click", () => {
   localStorage.setItem(GITHUB_DECLINED, "1");
   $("github-offer").hidden = true;
 });
+
+// The recovery code: shown once, to keep in a password manager. It counts only after "I saved it",
+// so a code that was never saved can't replace one that was.
+const RECOVERY_LATER = "discreto.recoveryLater";
+async function offerRecovery() {
+  if (memberKeys || ownIsRecovery || !ownKeyMem || Number(localStorage.getItem(RECOVERY_LATER)) > Date.now()) return;
+  let st;
+  try { st = await api("/api/storage?own=1", { quiet: true }); } catch { return; }
+  if (st.own_key && !(st.ways || []).some((w) => w.kind === "recovery")) showRecovery(true, true);
+}
+
+let recoveryNext = null;
+function showRecovery(offer = false, auto = false) {
+  recoveryNext = null;
+  $("recovery-text").textContent = offer
+    ? "Save a recovery code somewhere other than your passkey, like a printed copy. If your passkey is ever gone, it's the only way back to your data."
+    : "A new code replaces the one before. If someone else may have seen the old one, change your access token as well: the code holds it.";
+  $("recovery-code").hidden = $("recovery-done").hidden = $("recovery-copy").hidden = true;
+  $("recovery-make").hidden = false;
+  $("recovery-msg").textContent = "";
+  $("recovery-offer").hidden = false;
+  if (!auto) $("recovery-offer").scrollIntoView({ block: "center" });
+}
+
+$("recovery-make").addEventListener("click", oneAtATime(async () => {
+  try {
+    if (!storageKeyMem || !ownKeyMem) {
+      const v = await openKeys();
+      vaultUpdate = v.update;
+      storageKeyMem ||= v.secrets.storageKey || null;
+    }
+    recoveryNext = await makeRecovery({ token, storageKey: storageKeyMem });
+  } catch (err) { $("recovery-msg").textContent = `No code was made: ${bioWhy(err)}`; return; }
+  $("recovery-code").textContent = recoveryNext.code;
+  $("recovery-make").hidden = true;
+  $("recovery-code").hidden = $("recovery-done").hidden = $("recovery-copy").hidden = false;
+  $("recovery-msg").textContent = "It works once you tap I saved it. Anyone with this code can open your Discreto. To use it, paste it where the access token goes.";
+}));
+$("recovery-copy").addEventListener("click", async () => {
+  if (recoveryNext && await copyText(recoveryNext.code)) showToast("Copied.");
+});
+$("recovery-done").addEventListener("click", oneAtATime(async () => {
+  if (!recoveryNext) return;
+  try { await api("/api/me/recovery", { method: "POST", body: { key: ownKeyMem.key, code: recoveryNext.key } }); }
+  catch (err) { $("recovery-msg").textContent = `Discreto didn't confirm the code: ${err.message}. Keep this one and any older one, and try again.`; return; }
+  closeRecovery();
+  showToast("Your recovery code works now.");
+  if (!$("tab-settings").hidden) loadSettings();
+}));
+$("recovery-later").addEventListener("click", () => {
+  localStorage.setItem(RECOVERY_LATER, String(Date.now() + 3 * 86400000));
+  closeRecovery();
+});
+function closeRecovery() {
+  recoveryNext = null;
+  $("recovery-code").textContent = "";
+  $("recovery-offer").hidden = true;
+}
 
 $("passkey-later").addEventListener("click", () => {
   localStorage.setItem("discreto.passkeyDeclined", "1");
@@ -7377,7 +7657,7 @@ function paintVerify(stateName) {
 // How a chat stays private, end to end: what the checks below protect.
 const PRIVACY_POINTS = [
   "Your messages are encrypted to a key this page checked against the enclave's attestation.",
-  "Discreto reads your mail inside the enclave, and keeps chats and memory on a disk only your storage key unlocks.",
+  "Discreto reads your mail inside the enclave, and keeps chats and memory on an encrypted disk. With a passkey, your data there has a key of its own.",
   "To answer, it sends mail text to the model you pick. Every model runs in Tinfoil's attested enclaves.",
   "If you connect Claude, Claude gets Discreto's answers, not your raw mail.",
 ];

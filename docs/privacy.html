@@ -10,7 +10,7 @@
 <body>
 <main class="doc">
   <h1>Discreto privacy policy</h1>
-  <p>Last updated: December 21, 2026</p>
+  <p>Last updated: December 30, 2026</p>
 
   <p>Discreto is a private, invitation-only email assistant. Valentin Pistol runs it for himself and a small number of people he invites. This page explains what it reads, where that happens, what it keeps and what it never does.</p>
 
@@ -33,8 +33,10 @@
 
   <h2>What Discreto keeps</h2>
   <ul>
-    <li>Your memory, cards, approvals, chats, run log and your Google sign-in are kept on an encrypted volume inside the enclave. It stays locked until you unlock it with your passkey or key, which only you hold. Tinfoil never has that key.</li>
-    <li>Until the volume is unlocked, Discreto holds nothing of yours that survives a restart.</li>
+    <li>Your memory, cards, approvals, chats and your Google sign-in are kept on an encrypted volume inside the enclave. The volume stays locked until its storage key opens it. Tinfoil never has that key. Everyone you invite holds a copy, so they can bring Discreto back after a restart.</li>
+    <li>So your data is encrypted a second time, with a key that opens only with your passkey, or with a recovery code if you make one. The storage key alone doesn't open it. This starts the first time you sign in with a passkey. Until you delete the older copy in Settings, the storage key still opens that one.</li>
+    <li>The storage key does open the list of people invited, with how much each used Discreto, and the invites still open.</li>
+    <li>After a restart, Discreto can't read your data or check your inbox until you sign in.</li>
     <li>An invited person's data is kept apart from the owner's and encrypted with a key from their own passkey.</li>
   </ul>
 
@@ -49,7 +51,7 @@
   <p>Discreto's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
   <h2>Deleting your data</h2>
-  <p>Stopping the instance clears everything Discreto holds in memory. Deleting the encrypted volume, or losing its key, deletes what Discreto saved. You can remove Discreto's access to Gmail at any time at myaccount.google.com/permissions, which stops all further access.</p>
+  <p>Stopping the instance clears everything Discreto holds in memory. Deleting the encrypted volume, or losing its key, deletes what Discreto saved. So does losing your passkey, if you never made a recovery code and the older copy is gone. You can remove Discreto's access to Gmail at any time at myaccount.google.com/permissions, which stops all further access.</p>
 
   <h2>Contact</h2>
   <p>Discreto is used by invitation only. For questions, contact the person who invited you, or Valentin Pistol at the address on the <a href="welcome.html">Discreto home page</a>.</p>
