@@ -17,7 +17,7 @@ import { hasVault, createVault, openVault, forgetVault, dropStaleVault, passkeys
 import { inApp, tellApp, badgeOf } from "./shell.js?v=1";
 import { statsFor, OPUS, STATS_READ } from "./model-stats.js?v=1";
 import { sessionFrom, authHeader, clockOff, readRequest, pickBody } from "./session.js?v=2";
-import { tinfoilReachable, startRun, activeStart, diagnose, probe, checkHealth, UP_NOT_HERE, NO_TINFOIL, NO_DISCRETO, GRACE_MS } from "./reach.js?v=3";
+import { tinfoilReachable, tinfoilSays, mayLook, whyNotHere, createGate, startRun, activeStart, probe, checkHealth, UP_NOT_HERE, NO_TINFOIL, NO_DISCRETO } from "./reach.js?v=4";
 import { createVoice, timingLine, transcript } from "./voice.js?v=14";
 import { createCards } from "./genui.js?v=2";
 import { createAvatar, loadAvatar, saveAvatar, effectiveLook, SHAPES, FACES, EXTRAS, HUES } from "./avatar.js?v=1";
@@ -27,7 +27,7 @@ import { createFeedView } from "./feed.js?v=5";
 import { createMemberPasskey, memberSignIn, isMemberDevice, sealMember, openMember, markMember, forgetMember, inviteFromHash, wakeDiscreto, ONBOARDING, ONBOARDING_ALL } from "./member.js?v=2";
 
 // The release this page belongs to. Kept in step with __version__ by tests/test_webapp_api.py.
-const PAGE_VERSION = "0.0.152";
+const PAGE_VERSION = "0.0.153";
 
 const $ = (id) => document.getElementById(id);
 // The avatar and the speech bubble (avatar.js, voiceviz.js). Settings stay on this device.
@@ -141,6 +141,7 @@ let sessionOpening = null;
 
 async function openSession() {
   requireVerified();
+  await mayCall();
   const res = await client.fetch(`${ENCLAVE_URL}/api/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -170,9 +171,15 @@ function ensureSession() {
   return (sessionOpening ||= openSession().finally(() => { sessionOpening = null; }));
 }
 
+// Nothing asks for Discreto's address while it's stopped (see createGate in reach.js): a router
+// can remember the missing name and keep this network out long after the next start.
+const gate = createGate(ENCLAVE_URL);
+async function mayCall() { if (!(await gate.open())) throw cutOff(); }
+
 // The body is turned into bytes once, so the signature covers exactly what is sent.
 async function signedFetch(s, path, method, bytes, signal) {
   const url = `${ENCLAVE_URL}${path}`;
+  await mayCall();
   const headers = { Authorization: await authHeader(s, method, url, bytes) };
   if (bytes) headers["Content-Type"] = "application/json";
   return client.fetch(url, { method, headers, body: bytes || undefined, ...(signal ? { signal } : {}) });
@@ -201,6 +208,7 @@ function plainDetail(detail) {
 }
 
 async function apiCall(path, { method = "GET", body, quiet = false, signal } = {}) {
+  const counts = !/^\/api\/(summary|telemetry)/.test(path);   // the rest is use to Discreto (idle.py)
   // Reads go inside an encrypted POST; the reply is the read's own status and body.
   if (method === "GET") ({ path, method, body } = readRequest(path));
   // Always send a body: the Tinfoil SDK encrypts only requests that have one, and leaves
@@ -236,6 +244,7 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     }
     if (err.status === 404) throw new Error("Discreto's server is older than this page. Start it again to update it.");
     if (err.status && ![502, 503, 504].includes(err.status)) throw err;
+    if (!err.status) gate.doubt();
     if (!quiet) watchRestart();
     throw cutOff();
   }
@@ -260,8 +269,7 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     // Turned away while an update drains: Discreto is still up, so say what it waits for.
     const waiting = typeof said === "string" && /pausing for an update/i.test(said) && updateWaitWords(await health());
     if (waiting) showUpdateWait(waiting);
-    else if (!quiet) watchRestart(typeof said !== "string" ? UNREACHABLE_BANNER
-      : /update/i.test(said) ? UPDATING_BANNER : /stopping after being idle/i.test(said) ? STOPPING_BANNER : UNREACHABLE_BANNER);
+    else if (!quiet) { const words = await outageBanner(said); if (words) watchRestart(words); }
     if (typeof said === "string" && said) {
       const err = new Error(plainDetail(said));
       err.status = res.status;
@@ -280,6 +288,7 @@ async function apiCall(path, { method = "GET", body, quiet = false, signal } = {
     if (info && typeof info === "object" && typeof info.chat_id === "string") err.chatId = info.chat_id;
     throw err;
   }
+  if (counts) gate.used();
   return res.json();
 }
 
@@ -358,6 +367,18 @@ let restartWatch = null;
 // Discreto answers its health check but isn't taking requests yet (pausing for an update,
 // frozen, waking from a freeze, saving before an idle stop): not back, and not stopped either.
 const notBackYet = (h) => Boolean(h && (h.storage === "frozen" || ["thawing", "draining", "waiting_for_scan"].includes(h.freeze) || h.stopping));
+// Which banner a 502, 503 or 504 calls for. A reason in Discreto's own words while Discreto
+// still answers its health check means that one request failed (a model call, Tinfoil's spend
+// limit), not Discreto: no banner then, only the reason.
+async function outageBanner(said) {
+  if (typeof said === "string" && /update/i.test(said)) return UPDATING_BANNER;
+  if (typeof said === "string" && /stopping after being idle/i.test(said)) return STOPPING_BANNER;
+  if (typeof said === "string" && said) {
+    const h = await health();
+    if (h && !notBackYet(h)) return null;
+  }
+  return UNREACHABLE_BANNER;
+}
 function watchRestart(words = UNREACHABLE_BANNER) {
   // "Updating" stays for the whole wait: the old process going away mid-update cuts requests
   // off too, which isn't news.
@@ -421,6 +442,7 @@ function isRolloutGap(msg) {
 }
 
 async function verifyOnce() {
+  if (!(await gate.open())) return { ok: false, msg: "Failed to fetch: Discreto isn't up", detail: "Tinfoil says Discreto isn't up yet." };
   try {
     client = new SecureClient({ enclaveURL: ENCLAVE_URL, configRepo: CONFIG_REPO });
     await client.ready();
@@ -434,6 +456,7 @@ async function verifyOnce() {
     try { verifyDoc = client ? await client.getVerificationDocument() : null; } catch { verifyDoc = null; }
     if (verifyDoc) detail += "\n" + JSON.stringify(verifyDoc, null, 2);
     client = null;
+    if (/failed to fetch|load failed|network ?error/i.test(msg)) gate.doubt();
     return { ok: false, msg, detail };
   }
 }
@@ -722,10 +745,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // iPhone) would otherwise stall the start loop's counter and keep it waiting after it's up.
 // The last failed health check, so the Start page can say how it failed.
 let lastHealthFail = null;
-async function isUp(timeoutMs = 6000) {
-  const got = await checkHealth(`${ENCLAVE_URL}/healthz`, { timeoutMs });
+const HEALTHZ = `${ENCLAVE_URL}/healthz`;
+// Asks Discreto's own address, so only once something else says it's up.
+async function lookHere(timeoutMs = 6000) {
+  const got = await checkHealth(HEALTHZ, { timeoutMs });
   lastHealthFail = got.ok ? null : got;
+  if (got.ok) gate.sure({ seen: true }); else gate.doubt();
   return got.ok;
+}
+// unknown: whether to look anyway when Tinfoil's check can't say.
+async function isUp(timeoutMs = 6000, { unknown = true } = {}) {
+  lastHealthFail = null;
+  if (!(await gate.open({ unknown, timeoutMs: Math.min(timeoutMs, 5000) }))) return false;
+  return lookHere(timeoutMs);
+}
+
+// Discreto is up and this browser's own check of it failed: say so, not "stopped", and carry on
+// by itself once it's found.
+async function noteNotHere() {
+  if (!lastHealthFail || savedStartAt() || !(await gate.open({ unknown: false }))) return;
+  const why = (await probe(HEALTHZ)) ? UP_NOT_HERE(lastHealthFail || { why: "blocked" }, 6000) : NO_DISCRETO;
+  if ($("stopped").hidden || $("start-btn").disabled || $("member-start").disabled) return;
+  $("stopped-msg").textContent = why;
+  watchReachable();
 }
 
 // Stopped: nothing to check yet, so the shield waits, and says why.
@@ -751,7 +793,7 @@ function waitForStart() {
   const t0 = savedStartAt();
   if (!t0) return false;
   clearInterval(startingTick);
-  let n = 0;
+  let n = 0, upAt = 0, looking = false;
   const paint = () => { $("stopped-msg").textContent = `Discreto is starting (${Math.round((Date.now() - t0) / 1000)}s so far). This page signs you in when it's up.`; };
   paint();
   startingTick = setInterval(async () => {
@@ -762,11 +804,20 @@ function waitForStart() {
       return;
     }
     paint();
-    if (++n % 3 === 0 && navigator.onLine && !document.hidden && (await isUp(2500))) {
+    if (++n % 3 || looking || !navigator.onLine || document.hidden) return;
+    looking = true;
+    try {
+      if (!upAt && mayLook({ says: await tinfoilSays(ENCLAVE_URL), t0 })) upAt = Date.now();
+      if (!upAt) return;
+      const up = await lookHere();
+      const why = up ? null : await whyNotHere(HEALTHZ, { fail: lastHealthFail, upAt });
+      if ($("stopped").hidden || $("start-btn").disabled || !(up || why)) return;
       clearInterval(startingTick);
       localStorage.removeItem(START_AT_KEY);
-      location.reload();
-    }
+      if (up) { location.reload(); return; }
+      $("stopped-msg").textContent = why;
+      watchReachable();
+    } finally { looking = false; }
   }, 1000);
   return true;
 }
@@ -784,6 +835,7 @@ function showStopped() {
 
 // Discreto stopped while this page was open: the same Start page as on a fresh visit.
 let stoppedPoll = null;
+const STOPPED_WORDS = "Discreto stopped. Starting it takes about 2 minutes.";
 function showStoppedPage() {
   // Nothing of the signed-in app keeps running behind the Start page: no badge refreshes (each
   // one would fail and put a "Can't reach" banner over it) and no restart watch.
@@ -799,7 +851,7 @@ function showStoppedPage() {
   $("topbar").hidden = false;
   $("idle-note").hidden = true;
   $("start-btn").disabled = false;
-  $("stopped-msg").textContent = "Discreto stopped. Starting it takes about 2 minutes.";
+  $("stopped-msg").textContent = STOPPED_WORDS;
   showStopped();
   syncApp();
   // It may only have looked stopped (no signal): come back by itself once it answers.
@@ -809,7 +861,8 @@ function showStoppedPage() {
 async function recheckStopped() {
   // Not while Start runs: that flow signs in by itself once Discreto is up.
   if ($("stopped").hidden || !navigator.onLine || document.hidden || $("start-btn").disabled) return;
-  if (!(await isUp()) || $("stopped").hidden || $("start-btn").disabled) return;
+  if (!(await isUp(6000, { unknown: false }))) { noteNotHere(); return; }
+  if ($("stopped").hidden || $("start-btn").disabled) return;
   clearInterval(stoppedPoll);
   stoppedPoll = null;
   location.reload();
@@ -847,7 +900,7 @@ $("start-form").addEventListener("submit", async (e) => {
   // so the check never uses up the tap Face ID needs. Already starting (an earlier tap, a
   // timed start, an update): wait on that run instead of asking GitHub for another one.
   // Both questions at once, so a stopped Discreto doesn't cost a wait before GitHub is asked.
-  const [up, running] = await Promise.all([isUp(2000), activeStart(START_REPO, START_WORKFLOW, gh)]);
+  const [up, running] = await Promise.all([isUp(2000, { unknown: false }), activeStart(START_REPO, START_WORKFLOW, gh)]);
   // A start this device asked for a few minutes ago counts too: GitHub's run ends well before
   // Discreto answers, and a second start would only begin the wait again.
   const busy = running || savedStartAt();
@@ -915,25 +968,37 @@ $("start-form").addEventListener("submit", async (e) => {
   markStart("github");
   const t0 = busy || Date.now();
   localStorage.setItem(START_AT_KEY, String(t0));
-  // While it starts, a live check of this network: GitHub says when the Start run is done, and
-  // a no-cors probe says whether Tinfoil and Discreto's own host answer here at all. A VPN that
-  // drops them shows at once, instead of after 4 minutes of waiting.
-  let startedAt = 0;
+  // Discreto's own address is asked for only once Tinfoil sees it up, or GitHub's Start run ended
+  // a while ago (mayLook). A network that can't reach Tinfoil at all (a VPN) shows at once, and one
+  // that can't find Discreto once it's up shows within about 15 s, instead of counting on.
+  let startedAt = 0, runDone = false, upAt = 0;
   for (let n = 0; Date.now() - t0 < 360000; n++) {
-    // Tinfoil never has it up in under about 50 s (measured Dec 2026), so look every 3 s
+    // Tinfoil never has it up in under about 44 s (measured Dec 2026), so look every 3 s
     // until then and every second after, to notice it as soon as it answers.
-    await sleep(Date.now() - t0 < 45000 ? 3000 : 1000);
+    await sleep(Date.now() - t0 < 42000 ? 3000 : 1000);
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.${warn}`;
-    // Long enough for a slow route: a check cut off mid-connection only starts the next one over.
-    if (await isUp(6000)) {
-      localStorage.removeItem(START_AT_KEY);
-      markStart("boot");
-      // Without saved keys there's nothing to carry over, so reload as before.
-      if (!startSecrets) { location.reload(); return; }
-      await resumeAfterStart(startSecrets);
-      return;
+    const says = upAt ? "up" : await tinfoilSays(ENCLAVE_URL);
+    if (!upAt && mayLook({ says, t0, startedAt })) upAt = Date.now();
+    if (upAt) {
+      if (await lookHere()) {
+        localStorage.removeItem(START_AT_KEY);
+        markStart("boot");
+        // Without saved keys there's nothing to carry over, so reload as before.
+        if (!startSecrets) { location.reload(); return; }
+        await resumeAfterStart(startSecrets);
+        return;
+      }
+      const why = await whyNotHere(HEALTHZ, { fail: lastHealthFail, upAt });
+      if (why) {
+        localStorage.removeItem(START_AT_KEY);
+        msg.textContent = why;
+        btn.disabled = false;
+        watchReachable();
+        return;
+      }
+      continue;
     }
-    if (!startedAt && n % 2 === 1 && Date.now() - t0 < 45000 || !startedAt && n % 6 === 5) {
+    if (!runDone && (n % 2 === 1 && Date.now() - t0 < 45000 || n % 6 === 5)) {
       const run = await startRun(START_REPO, START_WORKFLOW, gh, t0);
       if (run && !run.ok) {
         localStorage.removeItem(START_AT_KEY);
@@ -941,41 +1006,34 @@ $("start-form").addEventListener("submit", async (e) => {
         btn.disabled = false;
         return;
       }
-      if (run) startedAt = Date.now();
+      if (run) { runDone = true; if (run.real) startedAt = Date.now(); }
     }
-    if (Date.now() - t0 < 45000 ? n % 3 === 2 : n % 9 === 8) {
-      const why = await diagnose(`${ENCLAVE_URL}/healthz`, { started: Boolean(startedAt), startedAt });
-      if (why) { msg.textContent = why; btn.disabled = false; watchReachable(); return; }
-    }
-    // GitHub's run only ends once Discreto answers (or found it running already), and this
-    // network reaches its host: so if this browser's own check still fails, say how, now,
-    // rather than counting to 6 minutes.
-    if (startedAt && Date.now() - startedAt >= GRACE_MS && lastHealthFail) {
-      const fail = lastHealthFail;
-      msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`)) ? UP_NOT_HERE(fail, 6000) : NO_DISCRETO;
+    if (says === "unknown" && n % 3 === 2 && !(await tinfoilReachable())) {
+      msg.textContent = NO_TINFOIL;
       btn.disabled = false;
-      watchReachable();
+      watchReachable({ unknown: false });
       return;
     }
   }
   localStorage.removeItem(START_AT_KEY);
-  msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
-    ? `Discreto isn't up after 6 minutes. Check the workflow runs in ${START_REPO} on GitHub.`
-    : NO_DISCRETO;
+  msg.textContent = `Discreto isn't up after 6 minutes. Check the workflow runs in ${START_REPO} on GitHub.`;
   btn.disabled = false;
-  watchReachable();
+  watchReachable({ unknown: false });
 });
 
 // After a network message: carry on by itself once Discreto answers here (VPN turned off),
 // with the keys already opened, so no second passkey.
-function watchReachable() {
+function watchReachable({ unknown = true } = {}) {
   clearInterval(stoppedPoll);
   stoppedPoll = setInterval(async () => {
     if ($("start-btn").disabled || document.hidden) return;
-    if (!(await isUp())) {
-      // Still failing: keep the reason current (it may change from blocked to a timeout).
+    if (!(await isUp(6000, { unknown }))) {
       const m = $("stopped-msg");
-      if (lastHealthFail && m && /check of it failed/.test(m.textContent)) m.textContent = UP_NOT_HERE(lastHealthFail, 6000);
+      const said = m.textContent;
+      // Still failing: keep the reason current (it may change from blocked to a timeout).
+      if (lastHealthFail && /check of it failed/.test(said)) m.textContent = UP_NOT_HERE(lastHealthFail, 6000);
+      // It stopped meanwhile: "running" isn't true any more.
+      else if (!lastHealthFail && gate.saidDown() && /^Discreto is running/.test(said)) m.textContent = STOPPED_WORDS;
       return;
     }
     clearInterval(stoppedPoll);
@@ -1327,12 +1385,16 @@ $("login-other").addEventListener("click", () => showLoginManual());
 const SHARED_NOTE = "Ask the person who shared Discreto with you to open it, then try again. This page comes back by itself once it's up.";
 
 async function health() {
+  if (!(await gate.open())) return null;
   try {
     // Gives up after a few seconds, like isUp: a check that hangs (seen on iPhone) mustn't pile up.
     const signal = AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined;
     const r = await fetch(`${ENCLAVE_URL}/healthz`, { cache: "no-store", signal });
-    return r.ok ? await r.json() : null;
-  } catch { return null; }
+    const h = r.ok ? await r.json() : null;
+    // Stopping, or pausing for an update: its address may be gone by the next check.
+    if (h && !notBackYet(h)) gate.sure(); else gate.doubt();
+    return h;
+  } catch { gate.doubt(); return null; }
 }
 
 // Stopped, on an invited person's device: there's nothing for them to start it with.
@@ -1346,7 +1408,10 @@ function showMemberStopped() {
   $("stopped").hidden = false;
   noteNetwork();
   clearInterval(stoppedPoll);
-  stoppedPoll = setInterval(async () => { if (!document.hidden && (await isUp())) location.reload(); }, 20000);
+  stoppedPoll = setInterval(async () => {
+    if (document.hidden) return;
+    if (await isUp(6000, { unknown: false })) location.reload(); else noteNotHere();
+  }, 20000);
 }
 
 // An encrypted call before any sign-in, for the invite and an unlock after a restart.
@@ -1354,6 +1419,7 @@ async function enclavePost(path, body) {
   requireVerified();
   let res;
   try {
+    await mayCall();
     res = await client.fetch(`${ENCLAVE_URL}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1491,7 +1557,7 @@ $("member-start").addEventListener("click", async () => {
   catch (err) { msg.textContent = `Your passkey didn't open: ${bioWhy(err)}`; b.disabled = false; return; }
   const kept = await openMember(keys);
   try {
-    if (!(await isUp(2000))) await wakeDiscreto(kept.wake);
+    if (!(await isUp(2000, { unknown: false }))) await wakeDiscreto(kept.wake);
   } catch (err) {
     msg.textContent = `Couldn't start Discreto: ${err.message}. ${SHARED_NOTE}`;
     b.disabled = false;
@@ -1499,23 +1565,26 @@ $("member-start").addEventListener("click", async () => {
   }
   clearInterval(stoppedPoll);
   const t0 = Date.now();
+  let upAt = 0;
   for (let n = 0; Date.now() - t0 < 360000; n++) {
     msg.textContent = `Starting Discreto... ${Math.round((Date.now() - t0) / 1000)}s.`;
     await sleep(3000);
-    if (await isUp()) {
+    const says = upAt ? "up" : await tinfoilSays(ENCLAVE_URL);
+    if (!upAt && mayLook({ says, t0 })) upAt = Date.now();
+    if (upAt && (await lookHere())) {
       $("stopped").hidden = true;
       if (!(await verify())) return;
       showMemberLogin(false);
       await memberFlow(false, keys);
       return;
     }
-    // No GitHub here to say when it's up, so this checks only that Tinfoil answers at all.
-    if (n % 3 === 2 && !(await tinfoilReachable())) { msg.textContent = NO_TINFOIL; b.disabled = false; return; }
+    const why = upAt ? await whyNotHere(HEALTHZ, { fail: lastHealthFail, upAt })
+      : says === "unknown" && n % 3 === 2 && !(await tinfoilReachable()) ? NO_TINFOIL : null;
+    if (why) { msg.textContent = why; b.disabled = false; watchReachable({ unknown: Boolean(upAt) }); return; }
   }
-  msg.textContent = (await probe(`${ENCLAVE_URL}/healthz`))
-    ? `Discreto isn't up after 6 minutes. ${SHARED_NOTE}`
-    : NO_DISCRETO;
+  msg.textContent = `Discreto isn't up after 6 minutes. ${SHARED_NOTE}`;
   b.disabled = false;
+  watchReachable({ unknown: false });
 });
 $("login-member").addEventListener("click", () => showMemberLogin(false));
 $("member-owner").addEventListener("click", () => { $("member-login").hidden = true; showLogin(false); });
@@ -4908,10 +4977,13 @@ async function voiceSend(body, signal, path = "/api/voice/turn") {
     // Discreto's own refusal says why (pausing for an update, stopping): the banner says the same.
     let said = "";
     try { said = String((await res.clone().json()).detail || ""); } catch {}
-    watchRestart(/update/i.test(said) ? UPDATING_BANNER : /stopping after being idle/i.test(said) ? STOPPING_BANNER : UNREACHABLE_BANNER);
+    const words = await outageBanner(said);
+    if (!words) throw new Error(plainDetail(said));
+    watchRestart(words);
     throw cutOff();
   }
   if (res.status === 404) throw new Error("Discreto's server is older than this page. Start it again to update it.");
+  if (res.ok) gate.used();
   return res;
 }
 
@@ -7753,7 +7825,7 @@ async function paintRemember() {
   if (memberHere) $("pause").hidden = true;
   const pub = !memberHere && !localStorage.getItem(SKIP_PUBLISHED) ? publishedVault(CONFIG_REPO) : null;
   const adopt = async () => { if (pub) adoptVault(bootVault = await pub); };
-  if (!(await up)) { await adopt(); if (memberHere) showMemberStopped(); else showStopped(); return; }
+  if (!(await up)) { await adopt(); if (memberHere) showMemberStopped(); else showStopped(); noteNotHere(); return; }
   // Checking the enclave doesn't need the keys' copy, so it no longer waits for GitHub.
   const verified = verify();
   await adopt();

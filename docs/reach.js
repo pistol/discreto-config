@@ -8,11 +8,12 @@
 // Tinfoil's own always-on hosts. If neither answers, this network can't reach Tinfoil at all.
 export const TINFOIL_HOSTS = ["https://atc.tinfoil.sh/", "https://tinfoil.sh/"];
 
-// How long after GitHub says Start finished before the page calls it a network problem.
+// How long after GitHub says Start finished the page looks for Discreto itself, whatever
+// Tinfoil's check says.
 export const GRACE_MS = 25000;
 
 export const NO_TINFOIL = "This network can't reach Tinfoil, where Discreto runs. If you're on a VPN, try split tunneling or turn it off, then reload.";
-export const NO_DISCRETO = "Discreto is running, but this network can't reach it. If you're on a VPN, try split tunneling or turn it off, then reload.";
+export const NO_DISCRETO = "Discreto is running, but this network can't find it. Some networks remember a missing address for up to 30 minutes. Try cellular, or turn off your VPN if you use one. This page keeps trying.";
 
 export async function probe(url, { timeoutMs = 6000, fetchFn = fetch } = {}) {
   try {
@@ -57,6 +58,83 @@ export function healthWords(fail, timeoutMs = 6000) {
 
 export const UP_NOT_HERE = (fail, timeoutMs) => `Discreto is running, but this browser's check of it failed: ${healthWords(fail, timeoutMs)}. This page keeps trying every 5 seconds.`;
 
+// Is Discreto up? Asked of Tinfoil's always-on attestation service, never of Discreto's own
+// address. Tinfoil takes that address out of DNS while Discreto is stopped, and a router that is
+// asked for it then may remember "doesn't exist" for up to 30 minutes, long after Discreto is up
+// (Dec 29: the Start page counted to 221 s on WiFi while cellular worked). So nothing here may
+// look the address up until this says "up". It decides only when to look: the enclave check
+// (enclave-check.js) is the same either way. Tinfoil is told which instance is meant, no more.
+const ATTESTATIONS = "https://atc.tinfoil.sh/attestation";
+export async function tinfoilSays(enclaveUrl, { timeoutMs = 5000, fetchFn = fetch } = {}) {
+  try {
+    const signal = timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
+    const r = await fetchFn(ATTESTATIONS, {
+      method: "POST", cache: "no-store", credentials: "omit", signal,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enclaveUrl: new URL(enclaveUrl).origin }),
+    });
+    const text = await r.text();
+    if (r.ok) return JSON.parse(text).domain === new URL(enclaveUrl).host ? "up" : "unknown";
+    return r.status === 500 && /failed to build attestation/i.test(text) ? "down" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+// While waiting for a start: may the page look for Discreto itself yet? Yes once Tinfoil sees it,
+// or GitHub's Start run (which ends when Discreto answers GitHub) finished a while ago. If neither
+// can say, after longer than a start takes (44 to 70 s, Dec 2026), so a fault in Tinfoil's check
+// never keeps a running Discreto out of reach.
+export const BLIND_MS = 75000, DOUBT_MS = 180000;
+export function mayLook({ says, t0, startedAt = 0, now = Date.now() }) {
+  if (says === "up") return true;
+  if (startedAt && (says === "unknown" || now - startedAt >= GRACE_MS)) return true;
+  return now - t0 >= (says === "unknown" ? BLIND_MS : DOUBT_MS);
+}
+
+// Discreto is up (since upAt) and this browser's own check still fails: what to say, or null to
+// keep waiting. Its address may exist a little before Discreto answers, so not at once.
+const NOT_FOUND_MS = 15000, NOT_HERE_MS = 45000;
+export async function whyNotHere(healthUrl, { fail, upAt, now = Date.now(), checkMs = 6000, ...opts }) {
+  if (!fail || fail.ok || !upAt || now - upAt < NOT_FOUND_MS) return null;
+  if (fail.why !== "blocked" && now - upAt < NOT_HERE_MS) return null;
+  if (!(await probe(healthUrl, opts))) return (await tinfoilReachable(opts)) ? NO_DISCRETO : NO_TINFOIL;
+  return now - upAt >= NOT_HERE_MS ? UP_NOT_HERE(fail, checkMs) : null;
+}
+
+// Whether a request may go to Discreto's address now, for every call outside the start wait.
+// Discreto stops after an hour without use, so for 45 minutes after a use that worked it goes
+// straight there. After that, or once Discreto stopped answering or said it's stopping or
+// updating, Tinfoil is asked first. The time of the last use is kept across reloads.
+const USED_KEY = "discreto.lastUse";
+export const FRESH_MS = 45 * 60 * 1000;
+const SAID_UP_MS = 30000, SAID_DOWN_MS = 3000;
+export function createGate(enclaveUrl, { store = globalThis.localStorage, now = () => Date.now(), says = tinfoilSays } = {}) {
+  let doubt = false, last = "", lastAt = 0, asking = null;
+  const usedAt = () => { try { return Number(store.getItem(USED_KEY)) || 0; } catch { return 0; } };
+  const keep = (t) => { try { if (t) store.setItem(USED_KEY, String(t)); else store.removeItem(USED_KEY); } catch { /* private mode */ } };
+  return {
+    // unknown: what to answer when Tinfoil's check can't say (its fault mustn't lock Discreto out).
+    async open({ unknown = true, timeoutMs = 5000 } = {}) {
+      const age = now() - usedAt();
+      if (!doubt && age >= 0 && age < FRESH_MS) return true;
+      if (!last || now() - lastAt >= (last === "up" ? SAID_UP_MS : SAID_DOWN_MS)) {
+        // Calls made side by side share one question.
+        await (asking ||= says(enclaveUrl, { timeoutMs }).then((s) => { last = s; lastAt = now(); }).finally(() => { asking = null; }));
+      }
+      return last === "up" || (last === "unknown" && unknown);
+    },
+    // Whether Tinfoil's last answer was that Discreto isn't up.
+    saidDown: () => last === "down",
+    // A call Discreto counts as use worked.
+    used() { if (!doubt) keep(now()); },
+    // It stopped answering, or said it's about to go away.
+    doubt() { doubt = true; keep(0); },
+    // It answers its health check as usual. seen: just found up after a start or on opening the
+    // page, so the calls that follow at once needn't ask Tinfoil again.
+    sure({ seen = false } = {}) { doubt = false; if (seen) { last = "up"; lastAt = now(); } },
+  };
+}
+
 export async function tinfoilReachable(opts = {}) {
   const got = await Promise.all(TINFOIL_HOSTS.map((u) => probe(u, opts)));
   return got.some(Boolean);
@@ -74,7 +152,10 @@ export async function startRun(repo, workflow, token, since, { fetchFn = fetch }
       .filter((x) => Date.parse(x.created_at) >= since - 15000 && /deploy/i.test(x.display_title || x.name || ""));
     const run = runs.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
     if (!run || run.status !== "completed") return null;
-    return { ok: run.conclusion === "success", url: run.html_url };
+    // A run that ends in seconds found Discreto running or starting and did nothing, so its end
+    // doesn't say Discreto answers; a real start takes 44 s or more.
+    const real = Date.parse(run.updated_at) - Date.parse(run.created_at) >= 35000;
+    return { ok: run.conclusion === "success", url: run.html_url, real };
   } catch {
     return null;
   }
@@ -96,13 +177,4 @@ export async function activeStart(repo, workflow, token, { fetchFn = fetch, now 
   } catch {
     return 0;
   }
-}
-
-// What the page says when Discreto's health check isn't answering. healthUrl is Discreto's own
-// /healthz: reaching it no-cors means the host answers this network (it may still be starting).
-// started: true once GitHub says the Start run succeeded, at startedAt (ms).
-export async function diagnose(healthUrl, { started = false, startedAt = 0, now = Date.now(), ...opts } = {}) {
-  if (!(await tinfoilReachable(opts))) return NO_TINFOIL;
-  if (started && now - startedAt >= GRACE_MS && !(await probe(healthUrl, opts))) return NO_DISCRETO;
-  return null;
 }
